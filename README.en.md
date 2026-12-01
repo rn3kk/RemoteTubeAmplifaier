@@ -66,10 +66,10 @@ GPIO33–37 on this board are used by the PSRAM (OPI) and are unavailable.
 | — | IO46 | 6 | 35 | IO21 | board RGB LED |
 | — | IO45 | 7 | 34 | IO17 | — |
 | — | GND | 8 | 33 | GND | — |
-| relay 5 — 3000 V anode | IO42 | 9 | 32 | IO16 | relay 6 — PTT permission (NO in the PTT line) |
+| relay 5 — 3000 V anode | IO42 | 9 | 32 | IO16 | — |
 | relay 4 — LF boost | IO41 | 10 | 31 | IO18 | — |
 | relay 3 — anode PSU power | IO40 | 11 | 30 | CHIP_PU | board reset, do not use |
-| relay 2 — soft start | IO39 | 12 | 29 | IO15 | — |
+| relay 2 — soft start | IO39 | 12 | 29 | IO15 | relay 6 — PTT permission (NO in the PTT line) |
 | — | GND | 13 | 28 | GND | — |
 | relay 1 — 220 V mains | IO38 | 14 | 27 | IO3 | — |
 | PSRAM (do not use) | IO37 | 15 | 26 | IO2 | — |
