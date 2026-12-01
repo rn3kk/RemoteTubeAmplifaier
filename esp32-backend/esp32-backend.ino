@@ -86,6 +86,20 @@ const uint32_t SWITCH_CHECK_MS = 50;      // как часто проверят�
 const int SWITCH_STABLE_READS = 3;        // сколько подряд попаданий в допуск после min-времени
 const int PTT_RELEASE_MS = 30;   // пауза между снятием разрешения PTT и поворотом переключателя БМЗ
 
+// Фотодатчик положения 1 переключателя БМЗ («домашний» датчик). Подготовлено, но выключено (0).
+// При 1 после пропадания питания приводов (счёт оборотов утрачен, switchBaseValid = false)
+// прошивка сама вращает привод, пока датчик не сработает, и восстанавливает привязку положения 1
+// вместо ручного «Привести в ноль». Датчик — открытый коллектор на GND (активен LOW),
+// подключить к SWITCH_HOME_PIN, подтяжка INPUT_PULLUP.
+#define SWITCH_HOME_ENABLED 1
+#if SWITCH_HOME_ENABLED
+const int SWITCH_HOME_PIN = 44;              // фотодатчик положения 1
+const int SWITCH_HOME_ACTIVE_LEVEL = LOW;    // замыкание на GND (открытый коллектор)
+const uint32_t SWITCH_HOME_DEBOUNCE_MS = 50; // подавление дребезга датчика
+const int SWITCH_HOME_STEP = 256;            // шаг поиска, шагов за шаг (< 2048 - счёт не неоднозначен)
+const int SWITCH_HOME_SEARCH_LIMIT = 4551;   // ≈ 400° (400*4096/360): предел прокрутки поиска перед ошибкой
+#endif
+
 // Входы от усилителя, активный уровень INPUT_ACTIVE_LEVEL (замыкание на GND или выход оптрона)
 const int INPUT_PROTECTION_PIN = 43;  // сработала защита
 const int INPUT_ACTIVE_LEVEL = LOW;
@@ -221,6 +235,15 @@ uint32_t lastSwitchCheck = 0;
 int switchStableCount = 0;   // подряд чтений в допуске после switchMinMs
 int switchFrom = 0;          // откуда едем (логическое положение), 0 если не задано
 int switchTo = 0;            // куда едем; пишется в NVS на старте поворота
+#if SWITCH_HOME_ENABLED
+bool switchHomeActive = false;      // датчик положения 1 активен (с подавлением дребезга)
+bool switchHomeSearching = false;   // идёт автоматический поиск положения 1
+int switchHomeCount = 0;            // программный счётчик шагов во время поиска
+bool switchHomeRaw = false;         // сырое состояние датчика (до дребезга)
+uint32_t switchHomeSince = 0;       // момент последнего изменения сырого состояния
+bool switchHomeFailed = false;      // датчик не найден за предел прокрутки: блокировка до перезагрузки
+int switchHomeSearchedSteps = 0;    // сколько шагов уже прокручено в текущем поиске
+#endif
 
 // Перестройка привода КПЕ или вариометра в положение выбранной частоты
 struct Retune {
@@ -1173,6 +1196,97 @@ void updateSwitch() {
   }
 }
 
+#if SWITCH_HOME_ENABLED
+// Датчик в положении 1 (угол 0°): сбросить счёт оборотов привода к углу (режим 3 -> 0 в ОЗУ,
+// после чего счёт = углу = 0) и объявить положение 1 привязкой к чистому нулю. Сброс снимает
+// удержание, поэтому следом задаём цель 0, чтобы остаться на месте и вернуть удержание.
+void declareSwitchHome() {
+  stsWriteByte(SERVO_ID_SWITCH, STS_REG_LOCK, 1);
+  stsWriteByte(SERVO_ID_SWITCH, STS_REG_MODE, STS_MODE_STEP);
+  stsWriteByte(SERVO_ID_SWITCH, STS_REG_MODE, STS_MODE_POSITION);
+  setServoPosition(SERVO_ID_SWITCH, 0);
+  switchBase = 0;
+  switchBaseValid = true;
+  currentSwitch = 1;
+  switchFrom = 0;
+  switchTo = 0;
+  switchFailed = false;
+  switchHomeSearching = false;
+  switchHomeFailed = false;
+  saveSwitchConfirmed(1);
+  appLogPrintf("switch servo: home found, base=0");
+  updatePtt();
+}
+
+// Автоматический поиск положения 1 по фотодатчику после пропадания питания приводов.
+// Датчик физически стоит на положении 1 и однозначно различает его среди положений с
+// одинаковым углом (1/3/5). Если после включения БМЗ уже в положении 1 — калибровка фактически
+// прошла, привязка объявляется сразу. Иначе привод вращается небольшими шагами (< пол-оборота,
+// чтобы счёт не был неоднозначным), пока датчик не сработает; если за SWITCH_HOME_SEARCH_LIMIT
+// шагов датчик не найден — ошибка и блокировка (switchHomeFailed). Проверка выполняется один
+// раз после включения. PTT на время поиска уже запрещён (switchFailed = true).
+void updateSwitchHome() {
+  if (switchBaseValid || switchHomeFailed)
+    return;
+  if (servoSwitchPos < 0 || switchMoving || switchZeroing)
+    return;
+
+  // датчик с подавлением дребезга
+  const bool raw = digitalRead(SWITCH_HOME_PIN) == SWITCH_HOME_ACTIVE_LEVEL;
+  if (raw != switchHomeRaw) {
+    switchHomeRaw = raw;
+    switchHomeSince = millis();
+  }
+  const bool active = raw && millis() - switchHomeSince >= SWITCH_HOME_DEBOUNCE_MS;
+  if (active != switchHomeActive) {
+    switchHomeActive = active;
+    appLogPrintf("switch home sensor -> %s", active ? "active" : "inactive");
+  }
+
+  if (!switchHomeSearching) {
+    if (!ensureSwitchMultiTurn())
+      return;
+    // БМЗ мог уже стоять в положении ДОМА — калибровка прошла, вращать не нужно
+    if (active) {
+      declareSwitchHome();
+      return;
+    }
+    int angle = 0, goal = 0;
+    bool counterValid = false;
+    if (!readSwitchState(angle, goal, counterValid))
+      return;
+    switchHomeCount = goal + shortestDelta(wrapSteps(goal), angle);
+    switchHomeSearchedSteps = 0;
+    switchHomeSearching = true;
+    appLogPrintf("switch servo: home search start, count=%d", switchHomeCount);
+  }
+
+  if (active) {
+    declareSwitchHome();
+    return;
+  }
+
+  // превышен предел прокрутки — датчик не найден, блокировка до перезагрузки
+  if (switchHomeSearchedSteps >= SWITCH_HOME_SEARCH_LIMIT) {
+    switchHomeSearching = false;
+    switchHomeFailed = true;
+    switchFailed = true;
+    appLogPrintf("switch servo: датчик стартового положения БМЗ не найден (лимит %d шагов)",
+                 SWITCH_HOME_SEARCH_LIMIT);
+    updatePtt();
+    return;
+  }
+
+  // шаг вперёд, только когда привод встал на предыдущую цель
+  const int angle = readSwitchPos();
+  if (angle >= 0 && abs(shortestDelta(angle, wrapSteps(switchHomeCount))) <= SWITCH_TOLERANCE) {
+    switchHomeCount += SWITCH_HOME_STEP;
+    switchHomeSearchedSteps += SWITCH_HOME_STEP;
+    setServoPosition(SERVO_ID_SWITCH, switchHomeCount);
+  }
+}
+#endif
+
 void setAmpState(AmpState next) {
   ampState = next;
   ampStateSince = millis();
@@ -1253,6 +1367,12 @@ void updateAmp() {
 // Управление (выбор частоты, ручная перестройка) доступно только в готовом состоянии
 bool controlsLocked() {
   return ampState != AMP_READY;
+}
+
+// Калибровка переключателя («Привести в ноль» и прокрутка) доступна при выключенном и
+// готовом усилителе; во время включения/прогрева/охлаждения заблокирована.
+bool switchCalibLocked() {
+  return ampState != AMP_OFF && ampState != AMP_READY;
 }
 
 const char *ampStateName() {
@@ -1340,6 +1460,10 @@ void sendState() {
           ",\"servoCap\":" + String(servoCapPos) + ",\"servoVario\":" + String(servoVarioPos) +
           ",\"servoSwitch\":" + String(servoSwitchPos) + ",\"swMoving\":" + jsonBool(switchMoving) +
           ",\"swFailed\":" + jsonBool(switchFailed) +
+#if SWITCH_HOME_ENABLED
+          ",\"swHome\":" + jsonBool(switchHomeActive) + ",\"swHomeSearch\":" + jsonBool(switchHomeSearching) +
+          ",\"swHomeFailed\":" + jsonBool(switchHomeFailed) +
+#endif
           ",\"capMoving\":" + jsonBool(capRetune.moving) + ",\"capFailed\":" + jsonBool(capRetune.failed) +
           ",\"varioMoving\":" + jsonBool(varioRetune.moving) + ",\"varioFailed\":" + jsonBool(varioRetune.failed) +
           ",\"api\":" + String(WWW_API_VERSION) + ",\"logsEnabled\":" + jsonBool(appLogEnabled()) +
@@ -1840,7 +1964,7 @@ void handleSwitchZero() {
     sendError(409, "для калибровки в авто включите настройку и отпустите PTT");
     return;
   }
-  if (controlsLocked()) {
+  if (switchCalibLocked()) {
     sendError(409, "идёт включение усилителя, управление заблокировано");
     return;
   }
@@ -1861,6 +1985,47 @@ void handleSwitchZero() {
     return;
   }
   // currentSwitch = 1 только после приезда (finishSwitchMove)
+  sendState();
+}
+
+// Прокрутка переключателя БМЗ на одно положение для калибровки: dir=next (+1 положение,
+// 180°) или dir=prev (-1 положение). Требует известной привязки нуля («Привести в ноль»).
+void handleSwitchJog() {
+  if (controlMode == ControlMode::Automatic &&
+      (!tuningMode || !automaticEditingAllowed() || transceiverTransmitting())) {
+    sendError(409, "для калибровки в авто включите настройку и отпустите PTT");
+    return;
+  }
+  if (switchCalibLocked()) {
+    sendError(409, "идёт включение усилителя, управление заблокировано");
+    return;
+  }
+  const String dir = server.arg("dir");
+  if (dir != "next" && dir != "prev") {
+    sendError(400, "укажите dir=next или dir=prev");
+    return;
+  }
+  if (!switchBaseValid) {
+    sendError(409, "положение переключателя неизвестно, нажмите «Привести в ноль»");
+    return;
+  }
+  if (switchMoving) {
+    sendError(409, "переключатель поворачивается, подождите");
+    return;
+  }
+  int target = currentSwitch;
+  if (dir == "next")
+    target = currentSwitch < SWITCH_POSITIONS ? currentSwitch + 1 : currentSwitch;
+  else
+    target = currentSwitch > 1 ? currentSwitch - 1 : currentSwitch;
+  if (target == currentSwitch) {
+    sendError(409, dir == "next" ? "это последнее положение" : "это первое положение");
+    return;
+  }
+  if (!setSwitch(target)) {
+    sendError(503, "переключатель БМЗ не отвечает");
+    return;
+  }
   sendState();
 }
 
@@ -1983,6 +2148,11 @@ void setup() {
   }
   pinMode(protectionInput.pin, INPUT_PULLUP);
   protectionInput.raw = protectionInput.active = digitalRead(protectionInput.pin) == INPUT_ACTIVE_LEVEL;
+#if SWITCH_HOME_ENABLED
+  pinMode(SWITCH_HOME_PIN, INPUT_PULLUP);
+  switchHomeRaw = digitalRead(SWITCH_HOME_PIN) == SWITCH_HOME_ACTIVE_LEVEL;
+  switchHomeSince = millis();
+#endif
 
   prefs.begin(PREFS_NAMESPACE, false);
   appLogBegin(prefs.getBool("logging", false));
@@ -2027,6 +2197,7 @@ void setup() {
   server.on("/api/servo/scan", HTTP_POST, handleServoScan);
   server.on("/api/servo/id", HTTP_POST, handleServoId);
   server.on("/api/switch/zero", HTTP_POST, handleSwitchZero);
+  server.on("/api/switch/jog", HTTP_POST, handleSwitchJog);
   server.begin();
   appLogPrintf("HTTP: server ready on port 80");
 }
@@ -2036,6 +2207,9 @@ void loop() {
   updateAmp();
   pollServos();
   updateSwitch();
+#if SWITCH_HOME_ENABLED
+  updateSwitchHome();
+#endif
   updateRetune();
   server.handleClient();
 }

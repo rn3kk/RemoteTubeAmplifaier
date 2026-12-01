@@ -333,13 +333,30 @@ function showAmp(s) {
   $('txallow').className = s.pttAllowed ? 'ok' : '';
   $('txallow').textContent = s.pttAllowed ? 'PTT разрешён' : 'PTT запрещён: ' + s.pttReason;
   chip('c-cap', servoChipClass(s.servoCap, s.capMoving, s.capFailed), 'КПЕ: ' + servoChipText(s.servoCap, s.capMoving, s.capFailed));
-  const swText = s.servoSwitch < 0 ? 'нет связи'
-    : s.swZero === false ? 'нужно «Привести в ноль»'
-    : s.swMoving ? 'поворот'
-    : s.swFailed ? 'не встал'
-    : 'полож. ' + (s.sw || '-');
-  chip('c-switch', s.servoSwitch < 0 || s.swZero === false || s.swFailed ? 'bad' : s.swMoving ? 'wait' : 'on',
-    'Переключатель: ' + swText);
+  let swText, swClass;
+  if (s.swHomeSearch) {
+    swText = 'поиск положения 1…';
+    swClass = 'wait';
+  } else if (s.swHomeFailed) {
+    swText = 'датчик положения 1 не найден';
+    swClass = 'bad';
+  } else if (s.servoSwitch < 0) {
+    swText = 'нет связи';
+    swClass = 'bad';
+  } else if (s.swZero === false) {
+    swText = 'нужно «Привести в ноль»';
+    swClass = 'bad';
+  } else if (s.swMoving) {
+    swText = 'поворот';
+    swClass = 'wait';
+  } else if (s.swFailed) {
+    swText = 'не встал';
+    swClass = 'bad';
+  } else {
+    swText = 'полож. ' + (s.sw || '-');
+    swClass = 'on';
+  }
+  chip('c-switch', swClass, 'Переключатель: ' + swText);
   $('swpos').textContent = s.servoSwitch < 0 ? 'нет связи' : withDegrees(s.servoSwitch);
   chip('c-vario', servoChipClass(s.servoVario, s.varioMoving, s.varioFailed),
     'Вариометр: ' + servoChipText(s.servoVario, s.varioMoving, s.varioFailed));
@@ -520,6 +537,20 @@ $('swzero').onclick = () => {
   post('/api/switch/zero').then(s => {
     showState(s);
     serviceMessage('Привод переключателя приводится в ноль (положение 1).');
+  }).catch(serviceError);
+};
+
+$('swnext').onclick = () => {
+  post('/api/switch/jog?dir=next').then(s => {
+    showState(s);
+    serviceMessage('Переключатель: следующее положение (+180°).');
+  }).catch(serviceError);
+};
+
+$('swprev').onclick = () => {
+  post('/api/switch/jog?dir=prev').then(s => {
+    showState(s);
+    serviceMessage('Переключатель: предыдущее положение (−180°).');
   }).catch(serviceError);
 };
 
