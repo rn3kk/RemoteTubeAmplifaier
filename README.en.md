@@ -2,7 +2,7 @@
 
 [Русская версия](README.md)
 
-> **Current PTT / single 8-relay module change: NOT COMPILED AND NOT TESTED.** Firmware builds, tests and hardware checks were not run, as requested by the user.
+> **Current relay logic change (API 10): the firmware builds, hardware checks have not been run yet.** A full check with servos, relays and the amplifier is still required — see [Project status](#project-status).
 
 ![Wiring diagram](img/scheme.svg)
 
@@ -24,13 +24,13 @@ controller itself.
 - **Frequency table** in 25 kHz steps across the 160–10 m amateur bands and the 190 m (1600–1775 kHz) and 100 m (2900–3200 kHz) bands; one band is shown at a time.
 - **Frequency-based retuning**: selecting a frequency moves the variable capacitor, the variometer and the band switch to the positions saved for it. Frequency selection and tuning work only with the amplifier on and warmed up.
 - **SunSDR2 DX / TCI**: the controller receives frequency, modulation and radio state from ExpertSDR on a computer. Auto selects a memory covering ±12.5 kHz; in Auto + Tuning mode a memory click sets its center frequency on the radio.
-- **Tuning mode**: the capacitor and the variometer are turned with sliders and ±1/±10/±100 step buttons, the band switch with buttons 1–5; the best setting is saved for the frequency.
-- **Power-up sequence**: "On" → 220 V relay → 10 s soft start (short-circuit the start-up resistor) → 4-minute tube warm-up (controls locked) → anode voltage → PTT enable.
-- **Hardware PTT permission**: the transceiver drives the amplifier PTT through the NO contacts of relay 5. The ESP32 energizes this permission relay when transmission is allowed, independently of the current PTT request; GPIO44 observes the request. Warmup, protection, memory and servo interlocks determine permission.
-- **Amplifier PTT test**: the page's "Тест PTT усилителя" button activates relay 3, which supplies a test request through the same permission relay. It does not key the transceiver. A page confirmation is required every 0.5 s; the test releases after 2 s without confirmation and has a 60 s limit. All PTT interlocks apply to the test.
-- **Cool-down**: if less than 5 minutes have passed since the last transmission, "Switch off" does not switch the amplifier off; a "Switch off without cool-down" button appears instead.
-- **Protection**: a trip drops the anode voltage and blocks PTT (latched until reset from the web page).
-- **Status on the page**: power-up stage with countdown, mains, anode, PTT and the reason it is blocked, time since the last transmission and cool-down countdown, protection, link to each servo.
+- **Tuning mode**: the capacitor and the variometer are turned with sliders and ±1/±10/±100 step buttons, the band switch with buttons 1–5 and the LF boost with a checkbox; the best setting is saved for the frequency.
+- **Power-up sequence**: "On" → 220 V relay → 10 s pause → soft start (short-circuit the start-up resistor) and anode power supply on → 4-minute tube warm-up (controls and PTT locked) → 3000 V anode voltage on the tube → PTT enable.
+- **Hardware PTT permission**: the transceiver drives the amplifier PTT through the NO contacts of relay 6 (`PTT_IS_AVAILABLE`). The ESP32 only enables or blocks permission: warm-up, protection, memory state and servo interlocks are checked independently of the current PTT request.
+- **LF boost**: relay 4 adds low-band capacitors on 160 m and 190 m. It is switched by the "LF boost" checkbox in tuning mode and stored in the frequency memory together with the servo positions.
+- **Cool-down**: "Switch off" always removes the anode voltage and the anode power supply but keeps 220 V on for 5 minutes to cool the tube; a "Switch off immediately" button appears next to it.
+- **Protection**: a trip removes the 3000 V and blocks PTT (latched until reset from the web page); after a reset the anode voltage is switched on again when the amplifier is ready.
+- **Status on the page**: power-up stage with countdown, mains, anode supply, 3000 V anode, LF boost, PTT and the reason it is blocked, protection, link to each servo.
 - **Service**: servo bus scan, servo ID change, bringing the band switch to zero (position 1).
 - **Settings storage** in the ESP32 flash; the table can be downloaded to a file and uploaded back (to move it to another board).
 - Layout for desktop and phone.
@@ -66,9 +66,9 @@ GPIO33–37 on this board are used by the PSRAM (OPI) and are unavailable.
 | — | IO46 | 6 | 35 | IO21 | board RGB LED |
 | — | IO45 | 7 | 34 | IO17 | — |
 | — | GND | 8 | 33 | GND | — |
-| relay 5 — PTT permission | IO42 | 9 | 32 | IO16 | — |
-| relay 4 — anode voltage | IO41 | 10 | 31 | IO18 | — |
-| relay 3 — test PTT | IO40 | 11 | 30 | CHIP_PU | board reset, do not use |
+| relay 5 — 3000 V anode | IO42 | 9 | 32 | IO16 | relay 6 — PTT permission (NO in the PTT line) |
+| relay 4 — LF boost | IO41 | 10 | 31 | IO18 | — |
+| relay 3 — anode PSU power | IO40 | 11 | 30 | CHIP_PU | board reset, do not use |
 | relay 2 — soft start | IO39 | 12 | 29 | IO15 | — |
 | — | GND | 13 | 28 | GND | — |
 | relay 1 — 220 V mains | IO38 | 14 | 27 | IO3 | — |
@@ -76,7 +76,7 @@ GPIO33–37 on this board are used by the PSRAM (OPI) and are unavailable.
 | PSRAM (do not use) | IO36 | 16 | 25 | IO1 | — |
 | PSRAM (do not use) | IO35 | 17 | 24 | IO0 | — |
 | — | GND | 18 | 23 | GND | — |
-| PSRAM (do not use) | IO34 | 19 | 22 | IO44 | input: transceiver PTT |
+| PSRAM (do not use) | IO34 | 19 | 22 | IO44 | — |
 | PSRAM (do not use) | IO33 | 20 | 21 | IO43 | input: amplifier protection |
 
 IOxx are ESP32 GPIO numbers as used by the firmware; "contact" is the number printed on the board next to the header.
@@ -84,8 +84,8 @@ Hold the board as in the Waveshare pinout drawing (USB-C at the top): contacts 1
 21–40 run up the left side. Each table row shows two contacts that sit opposite each other.
 The W5500 signals are already wired inside the board and reserved for Ethernet.
 
-Relays 6–8 of the single 8-relay module are free. Relays 1–5 use IO38, IO39, IO40, IO41, IO42.
-The free pins IO0–IO3, IO15–IO18, IO45, IO46 can be used for relays 6–8 and other needs.
+Relays 1–5 use IO38, IO39, IO40, IO41, IO42; relay 6 (PTT permission) uses IO15. Relays 7 and 8 are free.
+The free pins IO0–IO3, IO16–IO18, IO44, IO45, IO46 can be used for relays 7 and 8 and other needs.
 IO19 and IO20 are the board USB data lines; do not use them.
 Pins are set by constants at the top of the sketch.
 
@@ -129,9 +129,11 @@ If a relay switches unreliably from 3.3 V (the optocoupler LED plus the input di
 
 ### Relays and inputs
 
-The normal signal path is **transceiver PTT → relay 5 COM/NO contacts → amplifier PTT**. The ESP32 controls permission, while the request passes in hardware. Relay 3 contacts provide a separate test request before the permission relay. GPIO44 observes PTT. The transmission indicator and cool-down timer use the presence of a request with permission granted; there is no sensor confirming the amplifier relay's physical state.
+The normal signal path is **transceiver PTT → relay 6 COM/NO contacts → amplifier PTT**. The controller only grants or blocks permission: relay 6 is energized while `pttBlockReason()` is empty and opens when the amplifier is off, during soft start, warm-up, protection, capacitor/variometer retuning, band switch rotation, loss of servo links or auto-mode waits. There is no page test request and no PTT observation on GPIO44 any more; there is also no sensor confirming the amplifier relay's physical state.
 
-- Never apply more than 3.3 V to IO44/IO43: bring the transceiver PTT and the amplifier signals in through a dry contact or an optocoupler to GND.
+Relay sequence: 1 — amplifier 220 V; 2 — soft start; 3 — anode power supply 220 V; 4 — LF boost; 5 — 3000 V to the tube; 6 — PTT permission. On protection only relay 5 opens and the anode supply stays on; on power-off relays 5 and 3 open while 220 V (relays 1 and 2) stays on until cool-down ends.
+
+- Never apply more than 3.3 V to IO43: bring the protection signal in through a dry contact or an optocoupler to GND.
 
 ## Build and flash
 
@@ -177,8 +179,8 @@ and cool-down durations are `WARMUP_MS` and `COOLDOWN_MS`.
 
 1. **Servo IDs.** All servos ship with ID 1. Connect them to the bus one at a time and change the ID in the "Service" block of the page: variometer to 2, band switch to 3. The capacitor stays at 1. "Find servos" shows which servos respond.
 2. **Band switch calibration.** Servo zero is switch position 1. In the "Service" block press "Bring to zero" and set the switch mechanically to position 1 (couple it at servo zero). The other positions are 180° apart (half a servo turn per step).
-3. **Frequency tuning.** Turn on "Tuning mode", select a frequency, adjust the capacitor, the variometer and the band switch position, press "Save". Tuned frequencies are marked with a green bar.
-4. **Backup.** In tuning mode, "Download" saves the table to `tubeamp-points.csv` (`frequency;capacitor;variometer;switch`), "Upload" restores it.
+3. **Frequency tuning.** Turn on "Tuning mode", select a frequency, adjust the capacitor, the variometer and the band switch position, enable "LF boost" if needed, press "Save". Tuned frequencies are marked with a green bar.
+4. **Backup.** In tuning mode, "Download" saves the table to `tubeamp-points.csv` (`frequency;capacitor;variometer;switch;LF boost`), "Upload" restores it. Files in the older format without the last two columns are read as "switch unset" and "LF boost off".
 
 ## SunSDR2 DX over TCI
 
@@ -186,7 +188,7 @@ Enable the TCI server in ExpertSDR on your computer. In the amplifier page, enab
 
 The main page shows TCI connection status, radio on/off/unknown, frequency in MHz to 1 Hz and modulation for **RX1 / VFO A**. The radio frequency and the amplifier's selected memory frequency are displayed separately. The ESP32 connects even when no browser is open, retries every 5 seconds after failures and uses a WebSocket heartbeat. A successful connection does not imply that the radio is on: its state is unknown until START/STOP is received. Frequency and modulation are hidden when disconnected or stopped.
 
-Connection settings are separate from the servo settings CSV. Update all three page files together with the firmware (API 9).
+Connection settings are separate from the servo settings CSV. Update all three page files together with the firmware (API 10).
 
 ## Position control modes
 
@@ -194,7 +196,7 @@ Connection settings are separate from the servo settings CSV. Update all three p
 
 Manual mode selects amplifier memories with page buttons. Tuning mode additionally enables servo controls and saving. Auto follows RX1 / VFO A: each memory covers ±12.5 kHz around its frequency, with the higher memory winning a shared boundary. An unconfigured memory is never replaced with an adjacent configured one.
 
-Auto blocks amplifier PTT and the amplifier PTT test button when the radio is unavailable, off or unknown, frequency is missing, the matching memory is not fully saved (capacitor, variometer and switch), a frequency request is pending, or retuning has not finished. Existing warmup, protection and servo fault interlocks remain active, including in Tuning mode. Use Manual for initial tuning of an unsaved memory under a carrier.
+Auto blocks the hardware PTT permission when the radio is unavailable, off or unknown, frequency is missing, the matching memory is not fully saved (capacitor, variometer and switch), a frequency request is pending, or retuning has not finished. Existing warmup, protection and servo fault interlocks remain active, including in Tuning mode. Use Manual for initial tuning of an unsaved memory under a carrier.
 
 If the memory changes during transmission, amplifier PTT drops and movement waits for the radio PTT to be released. Auto applies the current memory after warmup; it does not follow frequency with the amplifier off. Changes within the same memory do not resend motor targets.
 
@@ -204,7 +206,7 @@ In Auto + Tuning mode, clicking a memory sends its center frequency to the radio
 
 Open **Журнал** (Journal), then check **Записывать логи** (Record logs). This setting persists in flash and is restored before network and TCI startup. The journal records startup, network, amplifier and servo events, TCI connection/frequency/modulation changes and API errors. Timestamps show uptime since ESP32 startup.
 
-The journal refreshes every second while its tab is open. **Скачать логи** downloads `tubeamp-log.txt`. Disabling recording keeps existing messages available. RAM holds the latest 64 lines, up to 255 bytes per line, replacing old lines when full. Messages start fresh after reboot; only the checkbox is saved in flash. Update the firmware and all three page files together (API 9).
+The journal refreshes every second while its tab is open. **Скачать логи** downloads `tubeamp-log.txt`. Disabling recording keeps existing messages available. RAM holds the latest 64 lines, up to 255 bytes per line, replacing old lines when full. Messages start fresh after reboot; only the checkbox is saved in flash. Update the firmware and all three page files together (API 10).
 
 ## HTTP API
 
@@ -212,20 +214,19 @@ Responses are JSON. Capacitor and variometer positions are in steps 0..2162 (190
 
 | Method | Purpose |
 |---|---|
-| `GET /api/state` | full current state: frequency, positions, mode, power-up stage, relays, inputs, PTT, servo links |
+| `GET /api/state` | full current state: frequency, positions, mode, power-up stage, relays (`power`, `soft`, `anodePsu`, `anode`, `lf`), protection, PTT permission (`pttAllowed`, `pttReason`), servo links |
 | `POST /api/tci` | save form-urlencoded `host`, `port`, `enabled=0\|1` in tuning mode; returns current state |
 | `GET /api/logs`, `GET /api/logs/download` | current UTF-8 journal; the second address downloads a text file |
 | `POST /api/logs?enabled=0\|1` | persist recording setting; returns state with `logsEnabled` |
-| `GET /api/table` | bands and points `[frequency, capacitor, variometer, saved, switch]` |
+| `GET /api/table` | bands and points `[frequency, capacitor, variometer, saved, switch, LF boost]` |
 | `POST /api/select?freq=<kHz>` | select a frequency |
 | `POST /api/mode?tuning=0\|1` | tuning mode |
 | `POST /api/control?mode=manual\|auto` | persist the position control mode |
-| `POST /api/move?cap=&vario=&sw=` | manual control (tuning mode only) |
+| `POST /api/move?cap=&vario=&sw=&lf=` | manual control (tuning mode only); `lf=0\|1` switches the LF boost |
 | `POST /api/save`, `POST /api/reset` | save or reset the setting for the current frequency |
 | `GET /api/points.csv`, `POST /api/points.csv` | table download and upload |
-| `POST /api/power?on=0\|1[&force=1]` | switch the amplifier on or off; within 5 minutes after a transmission, switching off needs `force=1` |
-| `POST /api/protection/reset` | reset a latched protection trip |
-| `POST /api/tx?on=1`, `?keep=1`, `?on=0` | transmit from the web page: start, confirm (at least every 2 s), stop |
+| `POST /api/power?on=0\|1[&force=1]` | switch on; switch off with cool-down; `force=1` switches off immediately |
+| `POST /api/protection/reset` | reset a latched protection trip; anode voltage is switched on again when the amplifier is ready |
 | `POST /api/www` | upload web page files (multipart) |
 | `POST /api/servo/scan`, `POST /api/servo/id?from=&to=` | servo scan and ID change |
 | `POST /api/switch/zero` | bring the band switch servo to zero (position 1) |
@@ -234,7 +235,7 @@ The `tci` object in `/api/state` contains `host`, `port`, `enabled`, `link` (`di
 
 ## Project status
 
-**The current PTT change has not been compiled or tested.** Build and test results below refer to the previous revision.
+**The current relay logic change (API 10) builds; hardware checks have not been run yet.** Test results below refer to the previous revision.
 
 The current hardware is Waveshare ESP32-S3-ETH with W5500 Ethernet and SunSDR2 DX through
 the ExpertSDR TCI server on a computer. The user has confirmed a TCI connection. The firmware
@@ -245,7 +246,7 @@ The servos can be tested from a PC without the ESP32: adapter jumpers in positio
 `tools/sts-servo.py scan` (find), `regs ID` (registers), `goto ID GOAL` (move), `powercut ID` (power loss
 during rotation). Requires pyserial.
 
-A complete test of automatic retuning on the current board with servos, relays, PTT/protection inputs
+A complete test of automatic retuning on the current board with servos, relays, the protection input
 and the amplifier is still needed. The servos are unavailable in the user's latest check.
 TCI frequency reception, Manual/Auto modes and setting the radio frequency from a memory are implemented.
 

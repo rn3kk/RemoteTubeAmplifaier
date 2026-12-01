@@ -162,19 +162,25 @@ async function testLogs() {
 async function testControl() {
   context.controlState = {tci: {...tci, link: 'connected', running: true}, control: 'auto',
     tuning: false, amp: 'ready', freq: 7100, swmax: 5, sw: 1, api: 8,
-    canSelect: false, canEdit: false, pttAllowed: false, autoTarget: 7125};
+    canSelect: false, canEdit: false, pttAllowed: false, pttReason: 'перестройка', autoTarget: 7125};
   vm.runInContext('showState(controlState)', context);
   assert.equal(vm.runInContext('canSelectCell()', context), false);
   assert.equal(vm.runInContext('canEditCell()', context), false);
-  assert.equal(element('txbtn').disabled, true);
+  assert.equal(element('txallow').textContent, 'PTT запрещён: перестройка');
   assert.equal(element('control-auto')['aria-pressed'], 'true');
   assert(element('control-note').textContent.includes('7125'));
   context.controlState.tuning = true;
   context.controlState.canSelect = true;
   context.controlState.canEdit = true;
+  context.controlState.pttAllowed = true;
+  context.controlState.lf = true;
+  context.controlState.plf = 0;
   vm.runInContext('showState(controlState)', context);
   assert.equal(vm.runInContext('canSelectCell()', context), true);
   assert.equal(vm.runInContext('canEditCell()', context), true);
+  assert.equal(element('txallow').textContent, 'PTT разрешён');
+  assert.equal(element('lf').checked, true);
+  assert.equal(element('unsaved').textContent, 'положение не сохранено');
   assert(element('control-note').textContent.includes('Нажатие на ячейку'));
   context.controlState.radioPending = 7125;
   context.controlState.canEdit = false;

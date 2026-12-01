@@ -89,8 +89,6 @@ label.mode input { width: 22px; height: 22px; accent-color: #ffb347; }
 #power.on { background: #7a2b2b; border-color: #7a2b2b; }
 #power.off { background: #2f6b3a; border-color: #2f6b3a; }
 #resetprot[hidden], #forceoff[hidden] { display: none; }
-#txbtn { min-width: 110px; }
-#txbtn.on { background: #c62828; border-color: #c62828; color: #fff; font-weight: bold; }
 #version { margin-bottom: 12px; padding: 8px 12px; border-radius: 6px; background: #5c2424; color: #ffb3b3; }
 #forceoff { background: #7a2b2b; border-color: #7a2b2b; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -101,7 +99,6 @@ label.mode input { width: 22px; height: 22px; accent-color: #ffb347; }
 #txallow { margin: 10px 0; padding: 10px 12px; border-radius: 8px; font-size: 17px; font-weight: bold;
            background: #5c2424; color: #ffb3b3; }
 #txallow.ok { background: #24502c; color: #b9f0c2; }
-#txallow.tx { background: #5a4a1f; color: #ffd98a; }
 input[type=range]:disabled { opacity: .4; }
 #ampnote { margin-top: 8px; color: #ffb347; }
 #ampnote:empty { display: none; }
@@ -121,7 +118,7 @@ input[type=range]:disabled { opacity: .4; }
   #ampstate { font-size: 16px; flex-basis: 100%; order: 2; }
   #power { flex: 1; order: 1; }
   #resetprot { flex: 1; order: 1; }
-  #txbtn { flex: 1; order: 1; }
+  #forceoff { flex: 1; order: 1; }
   #state { font-size: 15px; }
   .steps { grid-template-columns: repeat(3, 1fr); }
   #switch { grid-template-columns: repeat(5, 1fr); }

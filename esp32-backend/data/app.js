@@ -1,4 +1,4 @@
-const API_VERSION = 9;  // должна совпадать с WWW_API_VERSION в прошивке
+const API_VERSION = 10;  // должна совпадать с WWW_API_VERSION в прошивке
 const TUNE_MAX = 2162;  // КПЕ и вариометр: 190° = 180° + 10° запас на проворот
 const MAX_FOR = {cap: TUNE_MAX, vario: TUNE_MAX};
 const STEPS = [-100, -10, -1, 1, 10, 100];
@@ -18,8 +18,6 @@ let lastInput = 0;
 let dirty = false;
 let sending = false;
 let remainUntil = 0;    // момент окончания текущего этапа включения
-let cooldownUntil = 0;  // момент окончания охлаждения после передачи
-let txTimer = null;      // подтверждение передачи с веб-страницы
 let tciFormDirty = false;
 let tciSaving = false;
 let logTabOpen = false;
@@ -309,9 +307,6 @@ function showAmpNote() {
   let note = '';
   if (locked()) note = 'Управление заблокировано (' + (AMP_NAMES[state.amp] || '') + ').';
   else if (s.amp === 'off') note = 'Выбор частоты и настройка доступны после включения усилителя.';
-  else if (s.txReq && !s.ptt && s.pttReason) note = 'PTT от трансивера не проходит: ' + s.pttReason + '.';
-  if (s.cooldown > 0 && cooldownUntil > Date.now())
-    note += (note ? ' ' : '') + 'Охлаждение после передачи: ' + mmss(cooldownUntil) + '.';
   $('ampnote').textContent = note;
 }
 
@@ -326,19 +321,17 @@ function servoChipText(position, moving, failed) {
 
 function showAmp(s) {
   remainUntil = Date.now() + s.remain * 1000;
-  cooldownUntil = Date.now() + s.cooldown * 1000;
   $('forceoff').hidden = s.amp !== 'cooling';
   $('power').hidden = s.amp === 'cooling';
   chip('c-power', s.power ? 'on' : '', 'Питание: ' + (s.power ? 'вкл' : 'выкл'));
   chip('c-soft', s.soft ? 'on' : '', 'Плавный пуск: ' + (s.soft ? 'готов' : 'идёт'));
-  chip('c-anode', s.anode ? 'on' : '', 'Анодное: ' + (s.anode ? 'вкл' : 'выкл'));
-  chip('c-ptt', s.ptt ? 'wait' : s.pttAllowed ? 'on' : '', 'PTT: ' + (s.ptt ? 'передача' : s.pttAllowed ? 'готов' : 'запрещён'));
-  chip('c-tx', '', s.lastTx < 0 ? 'Передачи не было' : 'Последняя передача: ' +
-    (s.lastTx < 60 ? s.lastTx + ' с' : Math.floor(s.lastTx / 60) + ' мин') + ' назад');
+  chip('c-psu', s.anodePsu ? 'on' : '', 'Анодный БП: ' + (s.anodePsu ? 'вкл' : 'выкл'));
+  chip('c-anode', s.anode ? 'on' : '', 'Анодное 3000 В: ' + (s.anode ? 'вкл' : 'выкл'));
+  chip('c-lf', s.lf ? 'on' : '', 'Подстёжка НЧ: ' + (s.lf ? 'вкл' : 'выкл'));
+  chip('c-ptt', s.pttAllowed ? 'on' : '', 'PTT: ' + (s.pttAllowed ? 'готов' : 'запрещён'));
   chip('c-prot', s.protectLatched || s.protect ? 'bad' : 'on', 'Защита: ' + (s.protectLatched ? 'сработала' : s.protect ? 'сигнал' : 'норма'));
-  $('txallow').className = s.ptt ? 'tx' : s.pttAllowed ? 'ok' : '';
-  $('txallow').textContent = s.ptt ? 'Идёт передача' : s.pttAllowed ? 'Передача разрешена' :
-    'Передача запрещена: ' + s.pttReason;
+  $('txallow').className = s.pttAllowed ? 'ok' : '';
+  $('txallow').textContent = s.pttAllowed ? 'PTT разрешён' : 'PTT запрещён: ' + s.pttReason;
   chip('c-cap', servoChipClass(s.servoCap, s.capMoving, s.capFailed), 'КПЕ: ' + servoChipText(s.servoCap, s.capMoving, s.capFailed));
   const swText = s.servoSwitch < 0 ? 'нет связи'
     : s.swZero === false ? 'нужно «Привести в ноль»'
@@ -354,13 +347,6 @@ function showAmp(s) {
   $('power').className = s.amp === 'off' ? 'off' : 'on';
   $('resetprot').hidden = !s.protectLatched;
   $('version').hidden = s.api === API_VERSION;
-  $('txbtn').classList.toggle('on', s.webTx);
-  $('txbtn').disabled = !s.webTx && (s.amp !== 'ready' || !s.pttAllowed);
-  $('txbtn').textContent = s.webTx ? 'Тест PTT ' + Math.floor(s.webTxLeft / 60) + ':' + String(s.webTxLeft % 60).padStart(2, '0') : 'Тест PTT усилителя';
-  if (!s.webTx && txTimer) {
-    clearInterval(txTimer);
-    txTimer = null;
-  }
   showAmpState();
 }
 
@@ -419,10 +405,12 @@ function showState(s) {
   freeze(servoBoxes.vario, s.servoVario < 0);
   freeze($('switch'), s.servoSwitch < 0);
   for (const el of $('swcalib').querySelectorAll('button, input'))
-    el.disabled = s.servoSwitch < 0 || (s.control === 'auto' && (!canEditCell() || s.txReq || s.webTx));
+    el.disabled = s.servoSwitch < 0 || (s.control === 'auto' && !canEditCell());
   $('save').disabled = !ready || !canEditCell() || (!s.sw && s.servoSwitch >= 0);
   $('reset').disabled = !ready || !canEditCell() || !s.saved;
-  const changed = ready && (s.cap !== s.pcap || s.vario !== s.pvario || s.sw !== s.psw);
+  $('lf').checked = !!s.lf;
+  const changed = ready && (s.cap !== s.pcap || s.vario !== s.pvario || s.sw !== s.psw ||
+    (s.lf ? 1 : 0) !== (s.plf || 0));
   $('unsaved').textContent = !ready ? '' : !s.saved ? 'точка не настроена' : changed ? 'положение не сохранено' : 'сохранено';
 
   // пока пользователь крутит ручки, не перебиваем их значениями с контроллера
@@ -510,38 +498,17 @@ for (const [name, title] of SERVOS) {
 
 $('power').onclick = () => {
   const on = state.amp === 'off';
-  if (!confirm(on ? 'Включить усилитель?' : 'Выключить усилитель?')) return;
+  if (!confirm(on ? 'Включить усилитель?' : 'Выключить усилитель? Усилитель перейдёт в охлаждение.')) return;
   post('/api/power?on=' + (on ? 1 : 0)).then(showState).catch(showError);
 };
 $('forceoff').onclick = () => {
-  if (confirm('Выключить усилитель без охлаждения ламп?')) command('/api/power?on=0&force=1');
+  if (confirm('Выключить усилитель немедленно, без охлаждения ламп?')) command('/api/power?on=0&force=1');
 };
-// Тестовый запрос PTT усилителя: подтверждение каждые 0,5 с,
-// иначе контроллер сам снимает передачу через 2 с
-function stopTx() {
-  if (txTimer) {
-    clearInterval(txTimer);
-    txTimer = null;
-  }
-  command('/api/tx?on=0');
-}
-$('txbtn').onclick = () => {
-  if (state && state.webTx) {
-    stopTx();
-    return;
-  }
-  post('/api/tx?on=1').then(s => {
-    showState(s);
-    txTimer = setInterval(() => post('/api/tx?keep=1').then(showState).catch(showError), 500);
-  }).catch(showError);
-};
-window.addEventListener('pagehide', () => {
-  if (state && state.webTx) navigator.sendBeacon('/api/tx?on=0');
-});
 $('resetprot').onclick = () => command('/api/protection/reset');
 setInterval(showAmpState, 1000);
 
 $('tuning').onchange = () => command('/api/mode?tuning=' + ($('tuning').checked ? 1 : 0));
+$('lf').onchange = () => command('/api/move?freq=' + state.freq + '&lf=' + ($('lf').checked ? 1 : 0));
 $('save').onclick = () => command('/api/save?freq=' + state.freq);
 $('reset').onclick = () => {
   if (confirm('Сбросить сохранённую настройку для ' + state.freq + ' кГц?')) command('/api/reset?freq=' + state.freq);

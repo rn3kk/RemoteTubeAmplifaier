@@ -4,8 +4,8 @@
 #include <iostream>
 
 int main() {
-  Point points[] = {{7100, 100, 200, 1, true}, {7125, 300, 400, 2, false},
-                    {7150, 500, 600, 3, true}, {14000, 700, 800, 4, true}};
+  Point points[] = {{7100, 100, 200, 1, true, 0}, {7125, 300, 400, 2, false, 0},
+                    {7150, 500, 600, 3, true, 0}, {14000, 700, 800, 4, true, 0}};
   assert(frequencyCell(points, 4, 7087499) == -1);
   assert(frequencyCell(points, 4, 7087500) == 0);
   assert(frequencyCell(points, 4, 7112499) == 0);

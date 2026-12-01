@@ -11,6 +11,7 @@ struct Point {
   uint16_t vario;
   uint8_t sw;
   bool saved;
+  uint8_t lf;  // подстёжка конденсаторов НЧ (0/1), привязана к ячейке
 };
 
 enum class ControlMode { Manual, Automatic };

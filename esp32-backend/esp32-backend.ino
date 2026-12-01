@@ -54,22 +54,17 @@ const uint32_t SERVO_CHECK_MS = 50;           // как часто провер�
 // Один модуль на 8 реле с опторазвязкой.
 // Все реле включаются уровнем RELAY_ACTIVE_LEVEL на входе.
 // Пины под Waveshare ESP32-S3-ETH: GPIO33..37 заняты PSRAM (OPI), их использовать нельзя.
-// Реле 1/2/3/4/5: GPIO38/39/40/41/42. Реле 6..8 свободны.
+// Реле 1/2/3/4/5: GPIO38/39/40/41/42, реле 6: GPIO15. Реле 7 и 8 свободны.
 const int RELAY_ACTIVE_LEVEL = LOW;
-const int RELAY_POWER_PIN = 38;       // реле 1: включение 220В
-const int RELAY_SOFTSTART_PIN = 39;   // реле 2: плавный пуск (шунт пускового резистора)
-const int RELAY_TEST_PTT_PIN = 40;     // реле 3: тестовый запрос PTT усилителя
-const int RELAY_ANODE_PIN = 41;        // реле 4: АНОД (анодное напряжение на лампу)
-const int RELAY_PTT_PERMIT_PIN = 42;   // реле 5: разрешение PTT, включено = контакты NO замкнуты
-
-// Тест PTT усилителя с веб-страницы: подтверждение не реже WEB_TX_KEEPALIVE_MS,
-// иначе передача снимается (закрыли страницу, пропала связь); дольше WEB_TX_MAX_MS не держится
-const uint32_t WEB_TX_KEEPALIVE_MS = 2000;
-const uint32_t WEB_TX_MAX_MS = 60000;
+const int RELAY_POWER_PIN = 38;          // реле 1: включение 220 В усилителя
+const int RELAY_SOFTSTART_PIN = 39;      // реле 2: плавный пуск (шунт пускового резистора)
+const int RELAY_220V_TO_ANOD_PIN = 40;   // реле 3: питание 220 В анодного блока питания
+const int RELAY_LF_BOOST_PIN = 41;       // реле 4: подстёжка конденсаторов НЧ
+const int RELAY_3000V_TO_TUBE_PIN = 42;  // реле 5: подача анодного напряжения на лампу
+const int RELAY_PTT_AVAILABLE_PIN = 15;  // реле 6: разрешение PTT (PTT_IS_AVAILABLE), NO в цепи запроса
 
 // Версия API для файлов веб-страницы: страница сверяет её со своей и предупреждает о расхождении
-// Изменение логики реле PTT: НЕ СКОМПИЛИРОВАНО И НЕ ПРОТЕСТИРОВАНО.
-const int WWW_API_VERSION = 9;
+const int WWW_API_VERSION = 10;
 
 TciSettings tciSettings;
 bool tciAvailable = false;
@@ -94,17 +89,16 @@ const int PTT_RELEASE_MS = 30;   // пауза между снятием раз�
 // Входы от усилителя, активный уровень INPUT_ACTIVE_LEVEL (замыкание на GND или выход оптрона)
 const int INPUT_PROTECTION_PIN = 43;  // сработала защита
 const int INPUT_ACTIVE_LEVEL = LOW;
-const int INPUT_PTT_PIN = 44;         // PTT от трансивера
 const uint32_t INPUT_DEBOUNCE_MS = 50;
-const uint32_t PTT_DEBOUNCE_MS = 5;   // для PTT короче, чтобы не задерживать передачу
 
-// Выключение раньше, чем через COOLDOWN_MS после последней передачи: АНОД снимается сразу,
-// а 220В остаётся - вентилятор обдува доохлаждает лампу, затем усилитель выключается сам
+// Выключение всегда с охлаждением: анодное и питание анодного БП снимаются сразу,
+// 220 В остаётся - вентилятор обдувает лампу COOLDOWN_MS, затем питание снимается.
+// Кнопка «Выключить немедленно» снимает питание сразу.
 const uint32_t COOLDOWN_MS = 10000;  // ОТЛАДКА: в усилителе 300000 (5 мин)
 
-// Последовательность включения: 220В -> плавный пуск SOFTSTART_MS (шунт пускового резистора) ->
-// прогрев WARMUP_MS (управление заблокировано) -> анодное -> разрешение PTT.
-// Анодный блок питания запитан от того же 220В, отдельного реле нет
+// Последовательность включения: 220В -> плавный пуск SOFTSTART_MS (шунт пускового резистора)
+// и питание анодного БП -> прогрев WARMUP_MS (управление и PTT заблокированы) ->
+// анодное напряжение на лампу -> разрешение PTT.
 const uint32_t SOFTSTART_MS = 10000;  // плавный пуск, 10 с
 const uint32_t WARMUP_MS = 10000;     // ОТЛАДКА: в усилителе 240000 (4 мин)
 
@@ -141,12 +135,14 @@ const int BANDS_COUNT = sizeof(BANDS) / sizeof(BANDS[0]);
 
 // Точка таблицы настройки: положения сервоприводов для частоты
 
-// Запись о сохранённой точке во flash-памяти (NVS)
+// Запись о сохранённой точке во flash-памяти (NVS). Размер не менялся
+// с появлением поля lf: раньше на его месте был байт выравнивания.
 struct StoredPoint {
   uint16_t freqKhz;
   uint16_t cap;
   uint16_t vario;
   uint8_t sw;
+  uint8_t lf;
 };
 
 const int MAX_POINTS = 256;
@@ -205,9 +201,11 @@ AmpState ampState = AMP_OFF;
 uint32_t ampStateSince = 0;
 bool relayPower = false;
 bool relaySoftstart = false;
-bool relayAnode = false;
-bool relayPttPermit = false;
-bool amplifierPttActive = false;  // запрос PTT при выданном разрешении, без датчика состояния реле УМ
+bool relayAnodePsu = false;      // реле 3: питание анодного блока питания
+bool relayHv = false;            // реле 5: анодное напряжение на лампе
+bool relayPttAvailable = false;  // реле 6: разрешение PTT для штатной аппаратной цепи
+bool lfBoost = false;            // реле 4: подстёжка НЧ для текущей ячейки
+bool lfSwitching = false;        // переключение подстёжки, PTT снят на время
 bool protectionLatched = false;  // защита сработала, PTT запрещён до сброса с веб-страницы
 bool switchMoving = false;   // переключатель поворачивается, PTT запрещён
 bool switchFailed = false;   // переключатель не ответил или не встал в положение, PTT запрещён
@@ -246,14 +244,6 @@ struct Input {
   uint32_t since;
 };
 Input protectionInput = {INPUT_PROTECTION_PIN, INPUT_DEBOUNCE_MS, false, false, 0};
-Input pttInput = {INPUT_PTT_PIN, PTT_DEBOUNCE_MS, false, false, 0};
-
-bool txHappened = false;  // с момента запуска наблюдался запрос PTT при выданном разрешении
-uint32_t lastTxMs = 0;    // последний момент разрешённого запроса PTT, без датчика реле УМ
-
-bool webTx = false;       // включено реле тестового запроса PTT усилителя
-uint32_t webTxStart = 0;
-uint32_t webTxLastPing = 0;
 
 // Загрузка файлов веб-страницы через /api/www
 File uploadFile;
@@ -326,6 +316,7 @@ void setDefaults(Point &p, const Band &b) {
   p.cap = interpolate(b, p.freqKhz, b.capFrom, b.capTo);
   p.vario = interpolate(b, p.freqKhz, b.varioFrom, b.varioTo);
   p.sw = 0;
+  p.lf = 0;
   p.saved = false;
 }
 
@@ -349,12 +340,13 @@ void buildPoints() {
   }
 }
 
-// Разбирает строку "частота;КПЕ;вариометр;БМЗ"; БМЗ может отсутствовать - тогда не задано
+// Разбирает строку "частота;КПЕ;вариометр;БМЗ;подстёжка НЧ";
+// последние два столбца могут отсутствовать - тогда БМЗ и подстёжка не заданы
 bool parsePointLine(String line) {
   line.replace(',', ';');
   line.replace('\t', ';');
-  int freq, cap, vario, sw = 0;
-  if (sscanf(line.c_str(), "%d;%d;%d;%d", &freq, &cap, &vario, &sw) < 3)
+  int freq, cap, vario, sw = 0, lf = 0;
+  if (sscanf(line.c_str(), "%d;%d;%d;%d;%d", &freq, &cap, &vario, &sw, &lf) < 3)
     return false;
   Point *p = findPoint(freq);
   if (!p)
@@ -362,16 +354,17 @@ bool parsePointLine(String line) {
   p->cap = constrain(cap, 0, TUNE_POS_MAX);
   p->vario = constrain(vario, 0, TUNE_POS_MAX);
   p->sw = sw >= 1 && sw <= SWITCH_POSITIONS ? sw : 0;
+  p->lf = lf == 1 ? 1 : 0;
   p->saved = true;
   return true;
 }
 
 String pointsCsv() {
-  String csv = "# частота кГц;КПЕ;вариометр;БМЗ (КПЕ и вариометр 0..2162 = 190°, БМЗ - номер положения)\n";
+  String csv = "# частота кГц;КПЕ;вариометр;БМЗ;подстёжка НЧ (КПЕ и вариометр 0..2162 = 190°, БМЗ - номер положения, подстёжка 0/1)\n";
   for (int i = 0; i < pointsCount; i++) {
     const Point &p = points[i];
     if (p.saved)
-      csv += String(p.freqKhz) + ";" + String(p.cap) + ";" + String(p.vario) + ";" + String(p.sw) + "\n";
+      csv += String(p.freqKhz) + ";" + String(p.cap) + ";" + String(p.vario) + ";" + String(p.sw) + ";" + String(p.lf) + "\n";
   }
   return csv;
 }
@@ -390,6 +383,7 @@ void loadSavedPoints() {
     p->cap = constrain(stored[i].cap, 0, TUNE_POS_MAX);
     p->vario = constrain(stored[i].vario, 0, TUNE_POS_MAX);
     p->sw = stored[i].sw <= SWITCH_POSITIONS ? stored[i].sw : 0;
+    p->lf = stored[i].lf == 1 ? 1 : 0;
     p->saved = true;
   }
   appLogPrintf("Loaded %d saved points\n", count);
@@ -401,7 +395,7 @@ bool storeSavedPoints() {
   for (int i = 0; i < pointsCount; i++) {
     const Point &p = points[i];
     if (p.saved)
-      stored[count++] = {p.freqKhz, p.cap, p.vario, p.sw};
+      stored[count++] = {p.freqKhz, p.cap, p.vario, p.sw, p.lf};
   }
   if (count == 0) {
     prefs.remove(PREFS_KEY_POINTS);
@@ -636,6 +630,8 @@ const char *pttBlockReason() {
     return "КПЕ не встал в положение";
   if (varioRetune.failed)
     return "вариометр не встал в положение";
+  if (lfSwitching)
+    return "переключение подстёжки НЧ";
   if (switchMoving)
     return "поворот переключателя БМЗ";
   if (servoSwitchPos < 0)
@@ -645,26 +641,16 @@ const char *pttBlockReason() {
   return nullptr;
 }
 
-// Реле разрешения зависит только от блокировок. Штатный PTT проходит от трансивера
-// аппаратно через контакты NO реле 5, GPIO44 только наблюдает запрос.
-// Реле 3 подаёт отдельный тестовый запрос, который также проходит через реле разрешения.
+// Реле 6 разрешает штатный PTT: трансивер идёт на усилитель аппаратно через его
+// нормально разомкнутые контакты. Реле зависит только от блокировок.
 void updatePtt() {
   const bool allowed = pttBlockReason() == nullptr;
-  if (allowed != relayPttPermit) {
-    relayPttPermit = allowed;
+  if (allowed != relayPttAvailable) {
+    relayPttAvailable = allowed;
     if (!allowed)
       pttOffSince = millis();
-    setRelay(RELAY_PTT_PERMIT_PIN, allowed);
-    appLogPrintf("PTT permit relay %s", allowed ? "on" : "off");
-  }
-  const bool active = relayPttPermit && (pttInput.active || webTx);
-  if (active) {
-    txHappened = true;
-    lastTxMs = millis();
-  }
-  if (active != amplifierPttActive) {
-    amplifierPttActive = active;
-    appLogPrintf("amplifier PTT request %s", active ? "active" : "inactive");
+    setRelay(RELAY_PTT_AVAILABLE_PIN, allowed);
+    appLogPrintf("PTT available relay %s", allowed ? "on" : "off");
   }
 }
 
@@ -672,7 +658,7 @@ void updatePtt() {
 // возвращается в updateRetune(), когда привод встанет. Цель отправляется всегда, даже прежняя:
 // привод мог потерять питание и удержание
 void startRetune(Retune &r, int target) {
-  bool pttWasOn = relayPttPermit;
+  bool pttWasOn = relayPttAvailable;
   r.moving = true;
   r.failed = false;
   r.target = target;
@@ -692,10 +678,24 @@ void retuneServos(int cap, int vario) {
   startRetune(varioRetune, currentVario);
 }
 
+// Подстёжка НЧ: реле переключается с кратким снятием разрешения PTT,
+// чтобы конденсаторы не коммутировались под несущей
+void setLfBoost(bool on) {
+  if (on == lfBoost)
+    return;
+  lfSwitching = true;
+  updatePtt();
+  delay(PTT_RELEASE_MS);
+  lfBoost = on;
+  setRelay(RELAY_LF_BOOST_PIN, on);
+  lfSwitching = false;
+  updatePtt();
+  appLogPrintf("LF boost %s", on ? "on" : "off");
+}
+
 bool transceiverTransmitting() {
   const TciStatus tci = tciReadStatus();
-  return pttInput.active || pttInput.raw || digitalRead(INPUT_PTT_PIN) == INPUT_ACTIVE_LEVEL ||
-         (tci.link == TciLink::Connected && tci.radio.transmitting);
+  return tci.link == TciLink::Connected && tci.radio.transmitting;
 }
 
 void cancelRadioFrequency() {
@@ -752,7 +752,6 @@ void updateAutomaticControl() {
   const Point &point = points[selection.index];
   if (autoAppliedFreqKhz == point.freqKhz && !autoSwitchRecoveryPending)
     return;
-  setWebTx(false);
   updatePtt();
   if (transceiverTransmitting() || millis() - pttOffSince < PTT_RELEASE_MS)
     return;
@@ -764,8 +763,9 @@ void updateAutomaticControl() {
   currentFreqKhz = point.freqKhz;
   retuneServos(point.cap, point.vario);
   setSwitch(point.sw);
+  setLfBoost(point.lf == 1);
   autoAppliedFreqKhz = point.freqKhz;
-  appLogPrintf("auto: cell %d kHz -> cap %d, vario %d, switch %d", point.freqKhz, point.cap, point.vario, point.sw);
+  appLogPrintf("auto: cell %d kHz -> cap %d, vario %d, switch %d, lf %d", point.freqKhz, point.cap, point.vario, point.sw, point.lf);
 }
 
 bool automaticEditingAllowed() {
@@ -809,11 +809,11 @@ void updateRetune() {
   updatePtt();
 }
 
-// Сколько секунд осталось до конца охлаждения после последней передачи; 0 - можно выключать
-int cooldownSeconds() {
-  if (ampState == AMP_OFF || !txHappened)
+// Сколько секунд осталось до конца охлаждения при выключении; 0 - питание можно снимать
+int coolingSeconds() {
+  if (ampState != AMP_COOLING)
     return 0;
-  uint32_t elapsed = millis() - lastTxMs;
+  uint32_t elapsed = millis() - ampStateSince;
   return elapsed < COOLDOWN_MS ? (COOLDOWN_MS - elapsed + 999) / 1000 : 0;
 }
 
@@ -1009,7 +1009,7 @@ uint32_t switchTravelMs(int steps) {
 
 // Общая подготовка к движению переключателя: снять PTT, выставить флаги и таймауты
 void beginSwitchMove(int finalAngle, int goal, int steps, const char *tag) {
-  bool pttWasOn = relayPttPermit;
+  bool pttWasOn = relayPttAvailable;
   bool wasMoving = switchMoving;  // команда пришла во время прошлого поворота
   switchMoving = true;
   switchFailed = false;
@@ -1187,55 +1187,18 @@ void ampPowerOn() {
   appLogPrintf("amp: power on, soft start");
 }
 
-void setWebTx(bool on) {
-  if (on == webTx)
-    return;
-  webTx = on;
-  if (on) {
-    webTxStart = millis();
-    updatePtt();
-    setRelay(RELAY_TEST_PTT_PIN, true);
-  } else {
-    setRelay(RELAY_TEST_PTT_PIN, false);
-    updatePtt();
-  }
-  appLogPrintf("amplifier test PTT %s", on ? "on" : "off");
-}
-
-// Снимает передачу с веб-страницы, если усилитель не готов, страница перестала её
-// подтверждать или вышло время
-void updateWebTx() {
-  if (!webTx)
-    return;
-  if (pttBlockReason() != nullptr) {
-    appLogPrintf("amplifier test PTT: transmission blocked");
-    setWebTx(false);
-  } else if (millis() - webTxLastPing > WEB_TX_KEEPALIVE_MS) {
-    appLogPrintf("web TX: no keepalive");
-    setWebTx(false);
-  } else if (millis() - webTxStart > WEB_TX_MAX_MS) {
-    appLogPrintf("web TX: time limit");
-    setWebTx(false);
-  }
-}
-
-int webTxLeftSeconds() {
-  if (!webTx)
-    return 0;
-  uint32_t elapsed = millis() - webTxStart;
-  return elapsed < WEB_TX_MAX_MS ? (WEB_TX_MAX_MS - elapsed + 999) / 1000 : 0;
-}
-
 void ampPowerOff(bool force) {
-  const bool needsCooling = !force && cooldownSeconds() > 0;
-  // Снять аппаратное разрешение до отключения анодного и питания.
-  setAmpState(needsCooling ? AMP_COOLING : AMP_OFF);
-  setWebTx(false);
+  // Снять разрешение PTT и анодное до отключения питания.
+  setAmpState(force ? AMP_OFF : AMP_COOLING);
   updatePtt();
-  relayAnode = false;
-  setRelay(RELAY_ANODE_PIN, false);
-  if (needsCooling) {
-    // охлаждение: АНОД снят, 220В держим - вентилятор доохлаждает лампу
+  relayHv = false;
+  setRelay(RELAY_3000V_TO_TUBE_PIN, false);
+  relayAnodePsu = false;
+  setRelay(RELAY_220V_TO_ANOD_PIN, false);
+  lfBoost = false;
+  setRelay(RELAY_LF_BOOST_PIN, false);
+  if (!force) {
+    // охлаждение: анодное снято, 220В держим - вентилятор обдувает лампу
     appLogPrintf("amp: cooling, 220V kept for fan");
     return;
   }
@@ -1244,26 +1207,31 @@ void ampPowerOff(bool force) {
   delay(PTT_RELEASE_MS);
   relayPower = false;
   setRelay(RELAY_POWER_PIN, false);
-  setAmpState(AMP_OFF);
   appLogPrintf("amp: power off");
 }
 
 // Последовательность включения, защита и разрешение PTT
 void updateAmp() {
   updateInput(protectionInput);
-  updateInput(pttInput);
   uint32_t elapsed = millis() - ampStateSince;
   if (ampState == AMP_SOFTSTART && elapsed >= SOFTSTART_MS) {
     relaySoftstart = true;
     setRelay(RELAY_SOFTSTART_PIN, true);
+    relayAnodePsu = true;
+    setRelay(RELAY_220V_TO_ANOD_PIN, true);
     setAmpState(AMP_WARMUP);
-    appLogPrintf("amp: soft start done, warming up");
+    appLogPrintf("amp: soft start done, anode PSU on, warming up");
   } else if (ampState == AMP_WARMUP && elapsed >= WARMUP_MS) {
-    relayAnode = true;
-    setRelay(RELAY_ANODE_PIN, true);
+    if (!protectionLatched) {
+      relayHv = true;
+      setRelay(RELAY_3000V_TO_TUBE_PIN, true);
+    }
+    const Point *p = findPoint(currentFreqKhz);
+    lfBoost = p && p->lf == 1;
+    setRelay(RELAY_LF_BOOST_PIN, lfBoost);
     setAmpState(AMP_READY);
-    appLogPrintf("amp: warm-up done, anode on");
-  } else if (ampState == AMP_COOLING && cooldownSeconds() == 0) {
+    appLogPrintf("amp: warm-up done, anode %s", relayHv ? "on" : "blocked by protection");
+  } else if (ampState == AMP_COOLING && elapsed >= COOLDOWN_MS) {
     relaySoftstart = false;
     setRelay(RELAY_SOFTSTART_PIN, false);
     relayPower = false;
@@ -1271,12 +1239,12 @@ void updateAmp() {
     setAmpState(AMP_OFF);
     appLogPrintf("amp: cooling done, power off");
   }
-  // Защита: снять анодное и заблокировать PTT (защёлка до ручного сброса), 220В не трогаем
+  // Защита: снять 3000 В и заблокировать PTT (защёлка до ручного сброса), 220В и анодный БП не трогаем
   if (ampState != AMP_OFF && ampState != AMP_COOLING && protectionInput.active && !protectionLatched) {
     protectionLatched = true;
-    relayAnode = false;
-    setRelay(RELAY_ANODE_PIN, false);
-    appLogPrintf("amp: protection tripped, anode off");
+    relayHv = false;
+    setRelay(RELAY_3000V_TO_TUBE_PIN, false);
+    appLogPrintf("amp: protection tripped, high voltage off");
   }
   updatePtt();
 }
@@ -1304,7 +1272,7 @@ int ampRemainSeconds() {
   else if (ampState == AMP_WARMUP)
     duration = WARMUP_MS;
   else if (ampState == AMP_COOLING)
-    return cooldownSeconds();
+    return coolingSeconds();
   uint32_t elapsed = millis() - ampStateSince;
   return duration > elapsed ? (duration - elapsed + 999) / 1000 : 0;
 }
@@ -1359,23 +1327,20 @@ void sendState() {
                 ",\"swmax\":" + String(SWITCH_POSITIONS) + ",\"swFrom\":" + String(switchFrom) + ",\"swTo\":" + String(switchTo) + ",\"swZero\":" + jsonBool(switchBaseValid) + ",\"tuning\":" + (tuningMode ? "true" : "false") +
                 ",\"saved\":" + (p && p->saved ? "true" : "false") +
                 ",\"pcap\":" + String(p ? p->cap : -1) + ",\"pvario\":" + String(p ? p->vario : -1) +
-                ",\"psw\":" + String(p ? p->sw : 0);
+                ",\"psw\":" + String(p ? p->sw : 0) + ",\"plf\":" + String(p ? p->lf : 0);
   const char *reason = pttBlockReason();
   json += String(",\"amp\":\"") + ampStateName() + "\",\"remain\":" + String(ampRemainSeconds()) +
           ",\"power\":" + jsonBool(relayPower) + ",\"soft\":" + jsonBool(relaySoftstart) +
-          ",\"anode\":" + jsonBool(relayAnode) +
+          ",\"anodePsu\":" + jsonBool(relayAnodePsu) + ",\"anode\":" + jsonBool(relayHv) +
+          ",\"lf\":" + jsonBool(lfBoost) +
           ",\"protect\":" + jsonBool(protectionInput.active) + ",\"protectLatched\":" + jsonBool(protectionLatched) +
-          ",\"ptt\":" + jsonBool(amplifierPttActive) + ",\"pttAllowed\":" + jsonBool(reason == nullptr) +
-          ",\"pttPermitRelay\":" + jsonBool(relayPttPermit) +
-          ",\"pttReason\":\"" + (reason ? reason : "") + "\"" + ",\"txReq\":" + jsonBool(pttInput.active) +
-          ",\"lastTx\":" + String(txHappened ? (int)((millis() - lastTxMs) / 1000) : -1) +
-          ",\"cooldown\":" + String(cooldownSeconds()) +
+          ",\"pttAllowed\":" + jsonBool(reason == nullptr) +
+          ",\"pttReason\":\"" + (reason ? reason : "") + "\"" +
           ",\"servoCap\":" + String(servoCapPos) + ",\"servoVario\":" + String(servoVarioPos) +
           ",\"servoSwitch\":" + String(servoSwitchPos) + ",\"swMoving\":" + jsonBool(switchMoving) +
           ",\"swFailed\":" + jsonBool(switchFailed) +
           ",\"capMoving\":" + jsonBool(capRetune.moving) + ",\"capFailed\":" + jsonBool(capRetune.failed) +
           ",\"varioMoving\":" + jsonBool(varioRetune.moving) + ",\"varioFailed\":" + jsonBool(varioRetune.failed) +
-          ",\"webTx\":" + jsonBool(webTx) + ",\"webTxLeft\":" + String(webTxLeftSeconds()) +
           ",\"api\":" + String(WWW_API_VERSION) + ",\"logsEnabled\":" + jsonBool(appLogEnabled()) +
           ",\"control\":\"" + (controlMode == ControlMode::Automatic ? "auto" : "manual") + "\"";
   json += ",\"radioPending\":" + String(pendingRadioFreqKhz) + ",\"radioFailed\":" + jsonBool(radioFrequencyFailed);
@@ -1383,7 +1348,7 @@ void sendState() {
   const TciStatus selectionTci = tciReadStatus();
   const bool canSelect = ampState == AMP_READY && (controlMode == ControlMode::Manual ||
       (tuningMode && pendingRadioRequest == 0 && selectionTci.link == TciLink::Connected &&
-       selectionTci.radio.runningKnown && selectionTci.radio.running && !transceiverTransmitting() && !webTx));
+       selectionTci.radio.runningKnown && selectionTci.radio.running && !transceiverTransmitting()));
   const bool canEdit = ampState == AMP_READY && tuningMode && currentFreqKhz > 0 &&
       (controlMode == ControlMode::Manual || automaticEditingAllowed());
   json += ",\"autoTarget\":" + String(selection.index >= 0 ? points[selection.index].freqKhz : 0) +
@@ -1450,7 +1415,6 @@ void handleControlMode() {
       sendError(500, "Не удалось сохранить режим управления");
       return;
     }
-    setWebTx(false);
     cancelRadioFrequency();
     controlMode = next;
     autoAppliedFreqKhz = 0;
@@ -1592,28 +1556,6 @@ void handleWwwDone() {
 
 // on=1 - включить тестовый запрос PTT усилителя при разрешённой передаче,
 // keep=1 - подтверждение от страницы, on=0 - закончить
-void handleTx() {
-  if (server.hasArg("on") && server.arg("on").toInt() != 0) {
-    if (ampState != AMP_READY) {
-      sendError(409, ampState == AMP_OFF ? "усилитель выключен" : "идёт прогрев");
-      return;
-    }
-    const char *reason = pttBlockReason();
-    if (reason) {
-      sendError(409, reason);
-      return;
-    }
-    webTxLastPing = millis();
-    setWebTx(true);
-  } else if (server.hasArg("keep")) {
-    if (webTx)
-      webTxLastPing = millis();
-  } else {
-    setWebTx(false);
-  }
-  sendState();
-}
-
 void handleTable() {
   String json = "[";
   for (int i = 0; i < BANDS_COUNT; i++) {
@@ -1627,7 +1569,7 @@ void handleTable() {
         break;
       if (f != b.fromKhz)
         json += ",";
-      json += "[" + String(f) + "," + String(p->cap) + "," + String(p->vario) + "," + (p->saved ? "1" : "0") + "," + String(p->sw) + "]";
+      json += "[" + String(f) + "," + String(p->cap) + "," + String(p->vario) + "," + (p->saved ? "1" : "0") + "," + String(p->sw) + "," + String(p->lf) + "]";
     }
     json += "]}";
   }
@@ -1660,7 +1602,7 @@ void handleSelect() {
       sendError(409, "нет связи с включённым трансивером");
       return;
     }
-    if (transceiverTransmitting() || webTx) {
+    if (transceiverTransmitting()) {
       sendError(409, "отпустите PTT перед сменой частоты трансивера");
       return;
     }
@@ -1682,7 +1624,8 @@ void handleSelect() {
   currentFreqKhz = freq;
   retuneServos(p->cap, p->vario);
   setSwitch(p->sw);
-  appLogPrintf("freq %d kHz -> cap %d, vario %d, switch %d\n", currentFreqKhz, currentCap, currentVario, currentSwitch);
+  setLfBoost(p->lf == 1);
+  appLogPrintf("freq %d kHz -> cap %d, vario %d, switch %d, lf %d\n", currentFreqKhz, currentCap, currentVario, currentSwitch, p->lf);
   sendState();
 }
 
@@ -1737,8 +1680,17 @@ void handleMove() {
       return;
     }
   }
+  bool boost = lfBoost;
+  if (server.hasArg("lf")) {
+    if (transceiverTransmitting()) {
+      sendError(409, "отпустите PTT перед переключением подстёжки НЧ");
+      return;
+    }
+    boost = server.arg("lf").toInt() != 0;
+  }
   if (server.hasArg("cap") || server.hasArg("vario"))
     cancelRetune();
+  setLfBoost(boost);
   moveServos(cap, vario);
   sendState();
 }
@@ -1771,13 +1723,14 @@ void handleSave() {
   p->cap = currentCap;
   p->vario = currentVario;
   p->sw = currentSwitch;
+  p->lf = lfBoost ? 1 : 0;
   p->saved = true;
   if (!storeSavedPoints()) {
     *p = previous;
     sendError(500, "не удалось записать во flash-память");
     return;
   }
-  appLogPrintf("saved %d kHz: cap %d, vario %d, switch %d\n", p->freqKhz, p->cap, p->vario, p->sw);
+  appLogPrintf("saved %d kHz: cap %d, vario %d, switch %d, lf %d\n", p->freqKhz, p->cap, p->vario, p->sw, p->lf);
   sendState();
 }
 
@@ -1868,6 +1821,10 @@ void handleProtectionReset() {
     return;
   }
   protectionLatched = false;
+  if (ampState == AMP_READY) {
+    relayHv = true;
+    setRelay(RELAY_3000V_TO_TUBE_PIN, true);
+  }
   appLogPrintf("amp: protection reset");
   updatePtt();
   sendState();
@@ -1878,7 +1835,7 @@ void handleProtectionReset() {
 // Работает и при выключенном усилителе
 void handleSwitchZero() {
   if (controlMode == ControlMode::Automatic &&
-      (!tuningMode || !automaticEditingAllowed() || transceiverTransmitting() || webTx)) {
+      (!tuningMode || !automaticEditingAllowed() || transceiverTransmitting())) {
     sendError(409, "для калибровки в авто включите настройку и отпустите PTT");
     return;
   }
@@ -2016,16 +1973,15 @@ void setup() {
   Serial1.begin(SERVO_BAUD, SERIAL_8N1, SERVO_RX_PIN, SERVO_TX_PIN);
 
   // уровень выставляем до включения выходов, чтобы реле не дёрнулись при старте
-  const int relayPins[] = {RELAY_POWER_PIN, RELAY_SOFTSTART_PIN, RELAY_PTT_PERMIT_PIN, RELAY_ANODE_PIN, RELAY_TEST_PTT_PIN};
+  const int relayPins[] = {RELAY_POWER_PIN, RELAY_SOFTSTART_PIN, RELAY_220V_TO_ANOD_PIN,
+                           RELAY_LF_BOOST_PIN, RELAY_3000V_TO_TUBE_PIN, RELAY_PTT_AVAILABLE_PIN};
   for (int pin : relayPins) {
     setRelay(pin, false);
     pinMode(pin, OUTPUT);
     setRelay(pin, false);
   }
-  for (Input *in : {&protectionInput, &pttInput}) {
-    pinMode(in->pin, INPUT_PULLUP);
-    in->raw = in->active = digitalRead(in->pin) == INPUT_ACTIVE_LEVEL;
-  }
+  pinMode(protectionInput.pin, INPUT_PULLUP);
+  protectionInput.raw = protectionInput.active = digitalRead(protectionInput.pin) == INPUT_ACTIVE_LEVEL;
 
   prefs.begin(PREFS_NAMESPACE, false);
   appLogBegin(prefs.getBool("logging", false));
@@ -2049,7 +2005,6 @@ void setup() {
     appLogPrintf("LittleFS mount failed");
 
   server.on("/", HTTP_GET, handleRoot);
-  server.on("/api/tx", HTTP_POST, handleTx);
   server.on("/api/www", HTTP_POST, handleWwwDone, handleWwwUpload);
   server.onNotFound(handleNotFound);
   server.on("/api/table", HTTP_GET, handleTable);
@@ -2081,6 +2036,5 @@ void loop() {
   pollServos();
   updateSwitch();
   updateRetune();
-  updateWebTx();
   server.handleClient();
 }
