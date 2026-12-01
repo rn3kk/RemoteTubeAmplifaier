@@ -58,32 +58,35 @@ GPIO33–37 on this board are used by the PSRAM (OPI) and are unavailable.
 
 | Connection | GPIO | Contact | Contact | GPIO | Connection |
 |---|---|---|---|---|---|
-| — | IO20 | 1 | 21 | IO43 | input: amplifier protection |
-| — | IO19 | 2 | 22 | IO44 | input: transceiver PTT |
-| servo bus: ground | GND | 3 | 23 | GND | — |
-| servo bus: receive, to RXD | IO48 | 4 | 24 | IO0 | — |
-| servo bus: transmit, to TXD | IO47 | 5 | 25 | IO1 | — |
-| — | IO46 | 6 | 26 | IO2 | — |
-| — | IO45 | 7 | 27 | IO3 | — |
-| — | GND | 8 | 28 | GND | — |
-| relay 5 — PTT permission | IO42 | 9 | 29 | IO15 | — |
-| relay 4 — anode voltage | IO41 | 10 | 30 | CHIP_PU | board reset, do not use |
-| relay 3 — test PTT | IO40 | 11 | 31 | IO18 | — |
-| relay 2 — soft start | IO39 | 12 | 32 | IO16 | — |
-| — | GND | 13 | 33 | GND | — |
-| relay 1 — 220 V mains | IO38 | 14 | 34 | IO17 | — |
-| PSRAM (do not use) | IO37 | 15 | 35 | IO21 | board RGB LED |
-| PSRAM (do not use) | IO36 | 16 | 36 | 3V3 | 3.3 V supply |
-| PSRAM (do not use) | IO35 | 17 | 37 | 3V3_EN | do not use |
-| — | GND | 18 | 38 | GND | — |
-| PSRAM (do not use) | IO34 | 19 | 39 | VSYS | board power input |
-| PSRAM (do not use) | IO33 | 20 | 40 | VBUS | 5 V from USB |
+| — | IO20 | 1 | 40 | VBUS | 5 V from USB |
+| — | IO19 | 2 | 39 | VSYS | board power input |
+| servo bus: ground | GND | 3 | 38 | GND | — |
+| servo bus: receive, to RXD | IO48 | 4 | 37 | 3V3_EN | do not use |
+| servo bus: transmit, to TXD | IO47 | 5 | 36 | 3V3 | 3.3 V supply |
+| — | IO46 | 6 | 35 | IO21 | board RGB LED |
+| — | IO45 | 7 | 34 | IO17 | — |
+| — | GND | 8 | 33 | GND | — |
+| relay 5 — PTT permission | IO42 | 9 | 32 | IO16 | — |
+| relay 4 — anode voltage | IO41 | 10 | 31 | IO18 | — |
+| relay 3 — test PTT | IO40 | 11 | 30 | CHIP_PU | board reset, do not use |
+| relay 2 — soft start | IO39 | 12 | 29 | IO15 | — |
+| — | GND | 13 | 28 | GND | — |
+| relay 1 — 220 V mains | IO38 | 14 | 27 | IO3 | — |
+| PSRAM (do not use) | IO37 | 15 | 26 | IO2 | — |
+| PSRAM (do not use) | IO36 | 16 | 25 | IO1 | — |
+| PSRAM (do not use) | IO35 | 17 | 24 | IO0 | — |
+| — | GND | 18 | 23 | GND | — |
+| PSRAM (do not use) | IO34 | 19 | 22 | IO44 | input: transceiver PTT |
+| PSRAM (do not use) | IO33 | 20 | 21 | IO43 | input: amplifier protection |
 
 IOxx are ESP32 GPIO numbers as used by the firmware; "contact" is the number printed on the board next to the header.
-Seen from above with the Ethernet jack facing you, contacts 1–20 are on the left and 21–40 on the right. The W5500 signals are already wired inside the board and reserved for Ethernet.
+Hold the board as in the Waveshare pinout drawing (USB-C at the top): contacts 1–20 run down the right side,
+21–40 run up the left side. Each table row shows two contacts that sit opposite each other.
+The W5500 signals are already wired inside the board and reserved for Ethernet.
 
 Relays 6–8 of the single 8-relay module are free. Relays 1–5 use IO38, IO39, IO40, IO41, IO42.
-The free pins IO0–IO3, IO15–IO18, IO19, IO20, IO45, IO46 can be used for relays 6–8 and other needs.
+The free pins IO0–IO3, IO15–IO18, IO45, IO46 can be used for relays 6–8 and other needs.
+IO19 and IO20 are the board USB data lines; do not use them.
 Pins are set by constants at the top of the sketch.
 
 ### Servo bus
