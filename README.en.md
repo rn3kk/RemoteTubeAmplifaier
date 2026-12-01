@@ -106,11 +106,28 @@ ESP32 GND ───────── GND ┘                │
 - **Common ground** between the adapter and the ESP32 is required (GND pin of the UART header).
 - The adapter UART header uses 3.3 V levels, no level shifting needed. The adapter does not provide 5 V for the ESP32.
 
+### Relay module
+
+The module is an 8-channel optocoupled board with SRD-05VDC-SL-C relays. Its inputs are
+**active low**: `LOW` turns a relay on, `HIGH` turns it off. This is `RELAY_ACTIVE_LEVEL = LOW`
+in the firmware.
+
+Power is split:
+
+- **VCC** (header next to IN1) — from the ESP32 **3.3 V**: this feeds the optocoupler LEDs. Never apply 5 V to VCC: with a low input level, 5 V would reach the GPIO through the optocoupler.
+- **JD-VCC** — from a separate **5 V** supply (1 A or more: eight energized relays draw about 0.5–0.6 A). The supply negative goes to GND next to JD-VCC.
+- **Remove jumper Jmp1** (VCC–JD-VCC) on the module, otherwise the two supplies are tied together.
+- **Do not connect the module GND to the ESP32.** The input is current-driven, not voltage-driven: inside the module there is a chain VCC → R2 → optocoupler LED DA → indicator LED VD2 → IN input (see the module schematic). When the firmware drives the pin low, current flows from the ESP32 3.3 V through this chain into the GPIO and returns to the ESP32 ground; no separate GND wire is needed. The module GND is the output-side ground (phototransistor emitter, driver Q1, coils) and takes no part in the input circuit. Connecting it to the ESP32 ties the ESP32 ground to the 5 V supply ground and defeats the optocoupler isolation.
+- Do not power the coils from the ESP32 supply: there is not enough current and the board supply will sag.
+
+At startup the firmware first sets the inactive level (`HIGH`) and only then switches the pin to output, so the relays do not click when the board powers up.
+
+If a relay switches unreliably from 3.3 V (the optocoupler LED plus the input diode drop too much voltage), put a buffer such as ULN2803A between the GPIOs and the module inputs and power VCC from 5 V. Never feed 5 V to VCC directly while the GPIOs are 3.3 V.
+
 ### Relays and inputs
 
 The normal signal path is **transceiver PTT → relay 5 COM/NO contacts → amplifier PTT**. The ESP32 controls permission, while the request passes in hardware. Relay 3 contacts provide a separate test request before the permission relay. GPIO44 observes PTT. The transmission indicator and cool-down timer use the presence of a request with permission granted; there is no sensor confirming the amplifier relay's physical state.
 
-- "Arduino" relay modules are designed for 5 V. If the relays do not switch reliably from 3.3 V, power the optocoupler side (VCC) from 3.3 V and the coils (JD-VCC) from 5 V with the jumper removed.
 - Never apply more than 3.3 V to IO44/IO43: bring the transceiver PTT and the amplifier signals in through a dry contact or an optocoupler to GND.
 
 ## Build and flash
