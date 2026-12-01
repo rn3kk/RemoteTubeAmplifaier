@@ -64,7 +64,7 @@ const int RELAY_3000V_TO_TUBE_PIN = 42;  // реле 5: подача анодн�
 const int RELAY_PTT_AVAILABLE_PIN = 15;  // реле 6: разрешение PTT (PTT_IS_AVAILABLE), NO в цепи запроса
 
 // Версия API для файлов веб-страницы: страница сверяет её со своей и предупреждает о расхождении
-const int WWW_API_VERSION = 10;
+const int WWW_API_VERSION = 11;
 
 TciSettings tciSettings;
 bool tciAvailable = false;

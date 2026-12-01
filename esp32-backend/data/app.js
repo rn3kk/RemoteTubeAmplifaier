@@ -1,4 +1,4 @@
-const API_VERSION = 10;  // должна совпадать с WWW_API_VERSION в прошивке
+const API_VERSION = 11;  // должна совпадать с WWW_API_VERSION в прошивке
 const TUNE_MAX = 2162;  // КПЕ и вариометр: 190° = 180° + 10° запас на проворот
 const MAX_FOR = {cap: TUNE_MAX, vario: TUNE_MAX};
 const STEPS = [-100, -10, -1, 1, 10, 100];

@@ -2,7 +2,7 @@
 
 [Русская версия](README.md)
 
-> **Current relay logic change (API 10): the firmware builds, hardware checks have not been run yet.** A full check with servos, relays and the amplifier is still required — see [Project status](#project-status).
+> **Current version — API 11: relay logic, LF boost, band switch position-1 sensor.** The firmware builds; hardware checks have not been run yet. A full check with servos, relays and the amplifier is still required — see [Project status](#project-status).
 
 ![Wiring diagram](img/scheme.svg)
 
@@ -31,7 +31,8 @@ controller itself.
 - **Cool-down**: "Switch off" always removes the anode voltage and the anode power supply but keeps 220 V on for 5 minutes to cool the tube; a "Switch off immediately" button appears next to it.
 - **Protection**: a trip removes the 3000 V and blocks PTT (latched until reset from the web page); after a reset the anode voltage is switched on again when the amplifier is ready.
 - **Status on the page**: power-up stage with countdown, mains, anode supply, 3000 V anode, LF boost, PTT and the reason it is blocked, protection, link to each servo.
-- **Service**: servo bus scan, servo ID change, bringing the band switch to zero (position 1).
+- **Band switch position-1 sensor**: with `SWITCH_HOME_ENABLED` the zero reference is restored automatically from the photo sensor after servo power loss; if the sensor is not found within ~400°, the switch is locked until reboot. Without the sensor (macro 0) use "Bring to zero" manually.
+- **Service**: servo bus scan, servo ID change, bringing the band switch to zero (position 1) and stepping it one position forward/back.
 - **Settings storage** in the ESP32 flash; the table can be downloaded to a file and uploaded back (to move it to another board).
 - Layout for desktop and phone.
 
@@ -76,7 +77,7 @@ GPIO33–37 on this board are used by the PSRAM (OPI) and are unavailable.
 | PSRAM (do not use) | IO36 | 16 | 25 | IO1 | — |
 | PSRAM (do not use) | IO35 | 17 | 24 | IO0 | — |
 | — | GND | 18 | 23 | GND | — |
-| PSRAM (do not use) | IO34 | 19 | 22 | IO44 | — |
+| PSRAM (do not use) | IO34 | 19 | 22 | IO44 | input: band switch position-1 photo sensor |
 | PSRAM (do not use) | IO33 | 20 | 21 | IO43 | input: amplifier protection |
 
 IOxx are ESP32 GPIO numbers as used by the firmware; "contact" is the number printed on the board next to the header.
@@ -85,7 +86,7 @@ Hold the board as in the Waveshare pinout drawing (USB-C at the top): contacts 1
 The W5500 signals are already wired inside the board and reserved for Ethernet.
 
 Relays 1–5 use IO38, IO39, IO40, IO41, IO42; relay 6 (PTT permission) uses IO15. Relays 7 and 8 are free.
-The free pins IO0–IO3, IO16–IO18, IO44, IO45, IO46 can be used for relays 7 and 8 and other needs.
+The free pins IO0–IO3, IO16–IO18, IO45, IO46 can be used for relays 7 and 8 and other needs.
 IO19 and IO20 are the board USB data lines; do not use them.
 Pins are set by constants at the top of the sketch.
 
@@ -129,7 +130,7 @@ If a relay switches unreliably from 3.3 V (the optocoupler LED plus the input di
 
 ### Relays and inputs
 
-The normal signal path is **transceiver PTT → relay 6 COM/NO contacts → amplifier PTT**. The controller only grants or blocks permission: relay 6 is energized while `pttBlockReason()` is empty and opens when the amplifier is off, during soft start, warm-up, protection, capacitor/variometer retuning, band switch rotation, loss of servo links or auto-mode waits. There is no page test request and no PTT observation on GPIO44 any more; there is also no sensor confirming the amplifier relay's physical state.
+The normal signal path is **transceiver PTT → relay 6 COM/NO contacts → amplifier PTT**. The controller only grants or blocks permission: relay 6 is energized while `pttBlockReason()` is empty and opens when the amplifier is off, during soft start, warm-up, protection, capacitor/variometer retuning, band switch rotation, loss of servo links or auto-mode waits. There is no page test request, and there is also no sensor confirming the amplifier relay's physical state. GPIO44 is now the band switch position-1 photo sensor input (active LOW, `INPUT_PULLUP`, `SWITCH_HOME_ENABLED`).
 
 Relay sequence: 1 — amplifier 220 V; 2 — soft start; 3 — anode power supply 220 V; 4 — LF boost; 5 — 3000 V to the tube; 6 — PTT permission. On protection only relay 5 opens and the anode supply stays on; on power-off relays 5 and 3 open while 220 V (relays 1 and 2) stays on until cool-down ends.
 
@@ -178,7 +179,7 @@ and cool-down durations are `WARMUP_MS` and `COOLDOWN_MS`.
 ## First start
 
 1. **Servo IDs.** All servos ship with ID 1. Connect them to the bus one at a time and change the ID in the "Service" block of the page: variometer to 2, band switch to 3. The capacitor stays at 1. "Find servos" shows which servos respond.
-2. **Band switch calibration.** Servo zero is switch position 1. In the "Service" block press "Bring to zero" and set the switch mechanically to position 1 (couple it at servo zero). The other positions are 180° apart (half a servo turn per step).
+2. **Band switch calibration.** Servo zero is switch position 1. In the "Service" block press "Bring to zero" and set the switch mechanically to position 1 (couple it at servo zero). The other positions are 180° apart; use "◀ previous" / "next ▶" for setup. With `SWITCH_HOME_ENABLED` the reference is restored automatically from the photo sensor after servo power loss.
 3. **Frequency tuning.** Turn on "Tuning mode", select a frequency, adjust the capacitor, the variometer and the band switch position, enable "LF boost" if needed, press "Save". Tuned frequencies are marked with a green bar.
 4. **Backup.** In tuning mode, "Download" saves the table to `tubeamp-points.csv` (`frequency;capacitor;variometer;switch;LF boost`), "Upload" restores it. Files in the older format without the last two columns are read as "switch unset" and "LF boost off".
 
@@ -188,7 +189,7 @@ Enable the TCI server in ExpertSDR on your computer. In the amplifier page, enab
 
 The main page shows TCI connection status, radio on/off/unknown, frequency in MHz to 1 Hz and modulation for **RX1 / VFO A**. The radio frequency and the amplifier's selected memory frequency are displayed separately. The ESP32 connects even when no browser is open, retries every 5 seconds after failures and uses a WebSocket heartbeat. A successful connection does not imply that the radio is on: its state is unknown until START/STOP is received. Frequency and modulation are hidden when disconnected or stopped.
 
-Connection settings are separate from the servo settings CSV. Update all three page files together with the firmware (API 10).
+Connection settings are separate from the servo settings CSV. Update all three page files together with the firmware (API 11).
 
 ## Position control modes
 
@@ -206,7 +207,7 @@ In Auto + Tuning mode, clicking a memory sends its center frequency to the radio
 
 Open **Журнал** (Journal), then check **Записывать логи** (Record logs). This setting persists in flash and is restored before network and TCI startup. The journal records startup, network, amplifier and servo events, TCI connection/frequency/modulation changes and API errors. Timestamps show uptime since ESP32 startup.
 
-The journal refreshes every second while its tab is open. **Скачать логи** downloads `tubeamp-log.txt`. Disabling recording keeps existing messages available. RAM holds the latest 64 lines, up to 255 bytes per line, replacing old lines when full. Messages start fresh after reboot; only the checkbox is saved in flash. Update the firmware and all three page files together (API 10).
+The journal refreshes every second while its tab is open. **Скачать логи** downloads `tubeamp-log.txt`. Disabling recording keeps existing messages available. RAM holds the latest 64 lines, up to 255 bytes per line, replacing old lines when full. Messages start fresh after reboot; only the checkbox is saved in flash. Update the firmware and all three page files together (API 11).
 
 ## HTTP API
 
@@ -214,7 +215,7 @@ Responses are JSON. Capacitor and variometer positions are in steps 0..2162 (190
 
 | Method | Purpose |
 |---|---|
-| `GET /api/state` | full current state: frequency, positions, mode, power-up stage, relays (`power`, `soft`, `anodePsu`, `anode`, `lf`), protection, PTT permission (`pttAllowed`, `pttReason`), servo links |
+| `GET /api/state` | full current state: frequency, positions, mode, power-up stage, relays (`power`, `soft`, `anodePsu`, `anode`, `lf`), protection, PTT permission (`pttAllowed`, `pttReason`), servo links; for the band switch also `swFrom`/`swTo`, `swZero` and, with the sensor, `swHome`, `swHomeSearch`, `swHomeFailed` |
 | `POST /api/tci` | save form-urlencoded `host`, `port`, `enabled=0\|1` in tuning mode; returns current state |
 | `GET /api/logs`, `GET /api/logs/download` | current UTF-8 journal; the second address downloads a text file |
 | `POST /api/logs?enabled=0\|1` | persist recording setting; returns state with `logsEnabled` |
@@ -230,12 +231,13 @@ Responses are JSON. Capacitor and variometer positions are in steps 0..2162 (190
 | `POST /api/www` | upload web page files (multipart) |
 | `POST /api/servo/scan`, `POST /api/servo/id?from=&to=` | servo scan and ID change |
 | `POST /api/switch/zero` | bring the band switch servo to zero (position 1) |
+| `POST /api/switch/jog?dir=next\|prev` | step the band switch one position forward/back (180°) |
 
 The `tci` object in `/api/state` contains `host`, `port`, `enabled`, `link` (`disabled`, `connecting`, `connected`, `disconnected`, `error`), `running` (boolean or null), `frequency` (Hz or null) and `modulation` (string or null). Frequency and modulation are null when disconnected or stopped. Until START/STOP arrives, `running` is null while live frequency and modulation may be available.
 
 ## Project status
 
-**The current relay logic change (API 10) builds; hardware checks have not been run yet.** Test results below refer to the previous revision.
+**The current version (API 11) builds; hardware checks have not been run yet.** Test results below refer to the previous revision.
 
 The current hardware is Waveshare ESP32-S3-ETH with W5500 Ethernet and SunSDR2 DX through
 the ExpertSDR TCI server on a computer. The user has confirmed a TCI connection. The firmware
