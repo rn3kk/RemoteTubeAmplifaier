@@ -1,4 +1,4 @@
-const API_VERSION = 11;  // должна совпадать с WWW_API_VERSION в прошивке
+const API_VERSION = 12;  // должна совпадать с WWW_API_VERSION в прошивке
 const TUNE_MAX = 2162;  // КПЕ и вариометр: 190° = 180° + 10° запас на проворот
 const MAX_FOR = {cap: TUNE_MAX, vario: TUNE_MAX};
 const STEPS = [-100, -10, -1, 1, 10, 100];
@@ -305,7 +305,8 @@ function showAmpState() {
 function showAmpNote() {
   const s = state;
   let note = '';
-  if (locked()) note = 'Управление заблокировано (' + (AMP_NAMES[state.amp] || '') + ').';
+  if (s.ampStartPending) note = 'Ищется и подтверждается положение 1 БМЗ перед включением усилителя.';
+  else if (locked()) note = 'Управление заблокировано (' + (AMP_NAMES[state.amp] || '') + ').';
   else if (s.amp === 'off') note = 'Выбор частоты и настройка доступны после включения усилителя.';
   $('ampnote').textContent = note;
 }
@@ -335,22 +336,28 @@ function showAmp(s) {
   chip('c-cap', servoChipClass(s.servoCap, s.capMoving, s.capFailed), 'КПЕ: ' + servoChipText(s.servoCap, s.capMoving, s.capFailed));
   let swText, swClass;
   if (s.swHomeSearch) {
-    swText = 'поиск положения 1…';
+    swText = s.swHomeSettling ? 'доводка вала к 0°…' : 'поиск положения 1…';
     swClass = 'wait';
   } else if (s.swHomeFailed) {
-    swText = 'датчик положения 1 не найден';
+    swText = s.swError || 'поиск положения 1 завершился ошибкой';
     swClass = 'bad';
   } else if (s.servoSwitch < 0) {
     swText = 'нет связи';
     swClass = 'bad';
   } else if (s.swZero === false) {
-    swText = 'нужно «Привести в ноль»';
+    swText = s.swError || 'положение неизвестно — найдите положение 1 по геркону';
     swClass = 'bad';
+  } else if (s.swCorrecting) {
+    swText = 'коррекция движения';
+    swClass = 'wait';
   } else if (s.swMoving) {
     swText = 'поворот';
     swClass = 'wait';
+  } else if (s.swQueue > 0) {
+    swText = 'в очереди: ' + s.swQueue;
+    swClass = 'wait';
   } else if (s.swFailed) {
-    swText = 'не встал';
+    swText = s.swError || 'не встал';
     swClass = 'bad';
   } else {
     swText = 'полож. ' + (s.sw || '-');
@@ -358,10 +365,19 @@ function showAmp(s) {
   }
   chip('c-switch', swClass, 'Переключатель: ' + swText);
   $('swpos').textContent = s.servoSwitch < 0 ? 'нет связи' : withDegrees(s.servoSwitch);
+  $('swhomestatus').textContent = s.servoSwitch < 0
+    ? 'Геркон: нет связи с приводом'
+    : 'Геркон положения 1: ' + (s.swHome ? 'активен' : 'не активен');
+  $('switchstate').textContent = s.swHomeSearch
+    ? (s.swHomeSettling ? 'Доводка вала к 0°.' : 'Поиск положения 1. Пройдено шагов: ' + s.swHomeSteps + '.')
+    : s.swQueue > 0 ? 'Ожидающих команд: ' + s.swQueue + '.'
+    : s.swError ? 'Ошибка: ' + s.swError
+    : s.swZero ? 'Положение подтверждено.' : 'Положение не подтверждено.';
   chip('c-vario', servoChipClass(s.servoVario, s.varioMoving, s.varioFailed),
     'Вариометр: ' + servoChipText(s.servoVario, s.varioMoving, s.varioFailed));
-  $('power').textContent = s.amp === 'off' ? 'Включить' : 'Выключить';
+  $('power').textContent = s.ampStartPending ? 'Поиск положения 1…' : s.amp === 'off' ? 'Включить' : 'Выключить';
   $('power').className = s.amp === 'off' ? 'off' : 'on';
+  $('power').disabled = !!s.ampStartPending;
   $('resetprot').hidden = !s.protectLatched;
   $('version').hidden = s.api === API_VERSION;
   showAmpState();
@@ -421,8 +437,10 @@ function showState(s) {
   freeze(servoBoxes.cap, s.servoCap < 0);
   freeze(servoBoxes.vario, s.servoVario < 0);
   freeze($('switch'), s.servoSwitch < 0);
+  const switchControlLocked = !['off', 'ready'].includes(s.amp) ||
+    (s.control === 'auto' && !canEditCell());
   for (const el of $('swcalib').querySelectorAll('button, input'))
-    el.disabled = s.servoSwitch < 0 || (s.control === 'auto' && !canEditCell());
+    el.disabled = s.servoSwitch < 0 || switchControlLocked;
   $('save').disabled = !ready || !canEditCell() || (!s.sw && s.servoSwitch >= 0);
   $('reset').disabled = !ready || !canEditCell() || !s.saved;
   $('lf').checked = !!s.lf;
@@ -536,21 +554,28 @@ const SERVO_NAMES = {1: 'КПЕ', 2: 'вариометр', 3: 'переключ�
 $('swzero').onclick = () => {
   post('/api/switch/zero').then(s => {
     showState(s);
-    serviceMessage('Привод переключателя приводится в ноль (положение 1).');
+    serviceMessage('Команда поставлена в очередь: вал серво будет приведён к 0°. Логическое положение после этого потребуется найти по геркону.');
+  }).catch(serviceError);
+};
+
+$('swhome').onclick = () => {
+  post('/api/switch/home').then(s => {
+    showState(s);
+    serviceMessage('Поиск положения 1 по геркону поставлен в очередь.');
   }).catch(serviceError);
 };
 
 $('swnext').onclick = () => {
   post('/api/switch/jog?dir=next').then(s => {
     showState(s);
-    serviceMessage('Переключатель: следующее положение (+180°).');
+    serviceMessage('Команда «следующее положение» поставлена в очередь.');
   }).catch(serviceError);
 };
 
 $('swprev').onclick = () => {
   post('/api/switch/jog?dir=prev').then(s => {
     showState(s);
-    serviceMessage('Переключатель: предыдущее положение (−180°).');
+    serviceMessage('Команда «предыдущее положение» поставлена в очередь.');
   }).catch(serviceError);
 };
 

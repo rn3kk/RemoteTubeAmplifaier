@@ -118,11 +118,15 @@
     <div class="actions"><button id="scan">Найти приводы</button></div>
     <div class="actions">Сменить ID: с <input type="number" id="idfrom" min="0" max="253" value="1">
       на <input type="number" id="idto" min="0" max="253" value="2"> <button id="setid">Сменить</button></div>
-    <div class="hint" style="margin-top:16px">Переключатель БМЗ (ID 3): ноль привода - положение 1. Нажмите
-      «Привести в ноль» и выставьте переключатель механически в положение 1 (муфта под ноль привода).
-      Сейчас привод: <b id="swpos">-</b></div>
+    <div class="hint" style="margin-top:16px">Переключатель БМЗ (ID 3). Первичная установка: разомкните муфту,
+      вручную поставьте БМЗ в положение 1 и отрегулируйте геркон; нажмите «Привести привод в положение 0°»;
+      затяните муфту, не сдвигая вал и механизм; затем нажмите «Найти положение 1 по геркону».
+      Команда 0° сама не подтверждает номер положения.</div>
+    <div class="hint">Сейчас вал: <b id="swpos">-</b> · <span id="swhomestatus">Геркон: неизвестно</span></div>
+    <div class="hint" id="switchstate"></div>
     <div class="actions" id="swcalib">
-      <button id="swzero">Привести в ноль</button>
+      <button id="swzero">Привести привод в положение 0°</button>
+      <button id="swhome">Найти положение 1 по геркону</button>
       <button id="swprev">◀ предыдущее</button>
       <button id="swnext">следующее ▶</button>
     </div>

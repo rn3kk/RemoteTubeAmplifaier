@@ -13,6 +13,7 @@
 #include "TciClient.h"
 #include "AppLog.h"
 #include "ControlLogic.h"
+#include "SwitchLogic.h"
 #include <esp_system.h>
 
 // ---------- Настройки ----------
@@ -64,40 +65,36 @@ const int RELAY_3000V_TO_TUBE_PIN = 42;  // реле 5: подача анодн�
 const int RELAY_PTT_AVAILABLE_PIN = 15;  // реле 6: разрешение PTT (PTT_IS_AVAILABLE), NO в цепи запроса
 
 // Версия API для файлов веб-страницы: страница сверяет её со своей и предупреждает о расхождении
-const int WWW_API_VERSION = 11;
+const int WWW_API_VERSION = 12;
 
 TciSettings tciSettings;
 bool tciAvailable = false;
 
-// Переключатель БМЗ: третий сервопривод, 5 положений.
-// Механика Р-140: одно положение переключателя = 180° привода (2048 шагов).
-// Привод в многооборотном режиме STS: цель задаётся абсолютным счётом шагов от нуля
-// (switchBase), текущее положение читается как угол 0..4095. Счёт не сбрасывается и не растёт:
-// все пять положений лежат в пределах 0..2 оборотов от нуля. Цель абсолютная, поэтому повторная
-// отправка не двигает вал, а прерванный поворот продолжается, а не начинается заново.
-// Режим включается только в ОЗУ привода, в EEPROM ничего не пишется.
-// Положения с 1, 0 - не задано; положение 1 - угол 0.
+// Переключатель БМЗ: отдельный контур привода ID 3, положения через 180°.
+// Абсолютный счёт цели ведётся в RAM и привязывается герконным поиском к положению 1.
 const uint8_t SERVO_ID_SWITCH = 3;
 const int SWITCH_STEPS_PER_POS = 2048;    // одно положение БМЗ = 180° = пол-оборота привода
 const int SWITCH_DIRECTION = -1;          // +1 - номер положения растёт с ростом счёта, -1 - наоборот
 const int SWITCH_TOLERANCE = 20;          // шагов: допуск, при котором переключатель считается вставшим
-const uint32_t SWITCH_TIMEOUT_BASE_MS = 3000;  // базовый запас на разгон/торможение
-const uint32_t SWITCH_CHECK_MS = 50;      // как часто проверять положение во время поворота
-const int SWITCH_STABLE_READS = 3;        // сколько подряд попаданий в допуск после min-времени
+const uint16_t SWITCH_SERVO_SPEED = 1000; // отдельная скорость ID 3, шагов/с
+const uint32_t SWITCH_TIMEOUT_BASE_MS = 3000;
+const uint32_t SWITCH_CHECK_MS = 50;
+const uint32_t SWITCH_MAX_SAMPLE_GAP_MS = 500;
+const int SWITCH_STABLE_READS = 3;
+const int SWITCH_MAX_CORRECTIONS = 2;
+const int SWITCH_QUEUE_CAPACITY = 16;
+const int SWITCH_GOAL_REBASE_AT = 24000;
 const int PTT_RELEASE_MS = 30;   // пауза между снятием разрешения PTT и поворотом переключателя БМЗ
 
-// Фотодатчик положения 1 переключателя БМЗ («домашний» датчик). Подготовлено, но выключено (0).
-// При 1 после пропадания питания приводов (счёт оборотов утрачен, switchBaseValid = false)
-// прошивка сама вращает привод, пока датчик не сработает, и восстанавливает привязку положения 1
-// вместо ручного «Привести в ноль». Датчик — открытый коллектор на GND (активен LOW),
-// подключить к SWITCH_HOME_PIN, подтяжка INPUT_PULLUP.
+// Геркон положения 1: открытый коллектор на GND, INPUT_PULLUP.
 #define SWITCH_HOME_ENABLED 1
 #if SWITCH_HOME_ENABLED
 const int SWITCH_HOME_PIN = 44;              // фотодатчик положения 1
 const int SWITCH_HOME_ACTIVE_LEVEL = LOW;    // замыкание на GND (открытый коллектор)
 const uint32_t SWITCH_HOME_DEBOUNCE_MS = 50; // подавление дребезга датчика
 const int SWITCH_HOME_STEP = 256;            // шаг поиска, шагов за шаг (< 2048 - счёт не неоднозначен)
-const int SWITCH_HOME_SEARCH_LIMIT = 4551;   // ≈ 400° (400*4096/360): предел прокрутки поиска перед ошибкой
+const int SWITCH_HOME_SEARCH_LIMIT = 5 * SWITCH_STEPS_PER_POS;
+const uint32_t SWITCH_HOME_TIMEOUT_MS = 60000;
 #endif
 
 // Входы от усилителя, активный уровень INPUT_ACTIVE_LEVEL (замыкание на GND или выход оптрона)
@@ -162,11 +159,8 @@ struct StoredPoint {
 const int MAX_POINTS = 256;
 const char *PREFS_NAMESPACE = "tubeamp";
 const char *PREFS_KEY_POINTS = "pts";
-// Состояние БМЗ во flash (NVS): подтверждённое положение и незавершённый поворот
-const char *PREFS_KEY_SW_POS = "sw_pos";     // 0..SWITCH_POSITIONS, последнее подтверждённое
-const char *PREFS_KEY_SW_FROM = "sw_from";   // откуда ехали (при busy)
-const char *PREFS_KEY_SW_TO = "sw_to";       // куда ехали (при busy)
-const char *PREFS_KEY_SW_BUSY = "sw_busy";   // 1 - поворот был прерван питанием
+// В NVS сохраняется только последняя подтверждённая логическая позиция БМЗ.
+const char *PREFS_KEY_SW_POS = "sw_pos";
 
 // Протокол Feetech SCS/STS
 const uint8_t STS_INST_PING = 0x01;
@@ -184,6 +178,7 @@ const uint8_t STS_REG_GOAL = 42;      // цель, 2 байта, знак в 15-
 const uint8_t STS_REG_LOCK = 55;      // 0 - запись в EEPROM разрешена; 1 - записи в регистры EEPROM
                                       // действуют только до выключения питания привода
 const uint8_t STS_REG_POSITION = 56;  // текущее положение, 2 байта
+const uint8_t STS_REG_MOVING = 66;    // 0 - остановлен, 1 - движется
 const int STS_MAX_ID = 253;
 const uint32_t STS_REPLY_TIMEOUT_MS = 5;
 
@@ -209,6 +204,7 @@ uint32_t pendingRadioGeneration = 0;
 bool radioFrequencyFailed = false;
 bool autoSwitchRecoveryPending = false;
 uint32_t pttOffSince = 0;
+bool setSwitch(int position);
 
 enum AmpState { AMP_OFF, AMP_SOFTSTART, AMP_WARMUP, AMP_READY, AMP_COOLING };
 AmpState ampState = AMP_OFF;
@@ -221,29 +217,59 @@ bool relayPttAvailable = false;  // реле 6: разрешение PTT для 
 bool lfBoost = false;            // реле 4: подстёжка НЧ для текущей ячейки
 bool lfSwitching = false;        // переключение подстёжки, PTT снят на время
 bool protectionLatched = false;  // защита сработала, PTT запрещён до сброса с веб-страницы
-bool switchMoving = false;   // переключатель поворачивается, PTT запрещён
-bool switchFailed = false;   // переключатель не ответил или не встал в положение, PTT запрещён
-int switchTarget = 0;        // ожидаемый угол 0..4095 по приезду
-int switchGoalSent = 0;      // абсолютная цель, отправленная приводу (счёт шагов от нуля)
-int switchBase = 0;          // счёт привода, соответствующий положению 1
-bool switchBaseValid = false;  // ноль привода известен; иначе нужно «Привести в ноль»
-bool switchZeroing = false;  // идёт «Привести в ноль»: по приезду текущий угол станет положением 1
-uint32_t switchMoveStart = 0;
-uint32_t switchMinMs = 0;    // раньше этого времени приезд не засчитываем
+enum SwitchOperation { SWITCH_OP_IDLE, SWITCH_OP_MOVE, SWITCH_OP_HOME_BASELINE,
+                       SWITCH_OP_ZERO_BASELINE, SWITCH_OP_HOME_SEARCH, SWITCH_OP_HOME_STOP,
+                       SWITCH_OP_HOME_SETTLE, SWITCH_OP_HOME_FINALIZE, SWITCH_OP_ZERO,
+                       SWITCH_OP_REBASE };
+enum SwitchHomePhase { SWITCH_HOME_NONE, SWITCH_HOME_FORWARD, SWITCH_HOME_REVERSE };
+enum SwitchMovePurpose { SWITCH_PURPOSE_POSITION, SWITCH_PURPOSE_HOME_APPROACH,
+                         SWITCH_PURPOSE_ZERO, SWITCH_PURPOSE_HOME_SETTLE };
+enum SwitchCommandType { SWITCH_CMD_POSITION, SWITCH_CMD_NEXT, SWITCH_CMD_PREVIOUS,
+                         SWITCH_CMD_HOME, SWITCH_CMD_ZERO };
+struct SwitchCommand {
+  SwitchCommandType type;
+  int position;
+};
+SwitchCommand switchQueue[SWITCH_QUEUE_CAPACITY];
+int switchQueueCount = 0;
+SwitchOperation switchOperation = SWITCH_OP_IDLE;
+SwitchHomePhase switchHomePhase = SWITCH_HOME_NONE;
+SwitchMovePurpose switchMovePurpose = SWITCH_PURPOSE_POSITION;
+bool switchMoving = false;   // compatibility/state output: any commanded motion
+bool switchFailed = false;
+bool switchHomeKnown = false;
+bool switchCorrecting = false;
+bool switchHomePending = false;
+bool switchHomeUseKnownPosition = false;
+bool switchHomeSearching = false;
+bool switchHomeSettling = false;
+bool switchHomeFailed = false;
+bool switchHomeActive = false;
+bool switchHomeRaw = false;
+bool switchHomeSensorHit = false;
+bool switchShutdownReturnPending = false;
+bool switchForceInvalidationPending = false;
+bool ampStartPending = false;
+int switchTarget = 0;                // expected encoder angle 0..4095
+int switchTargetPosition = 0;        // logical target, 0 for service/home motion
+int switchGoal = 0;                  // signed absolute goal in current servo counter origin
+int switchStepCount = 0;             // tracked signed position in current counter origin
+int switchLastPosition = -1;
+int switchHomeOrigin = 0;
+int switchHomeSearchedSteps = 0;
+int switchHomeDirection = 1;
+int switchCorrectionCount = 0;
 uint32_t switchTimeoutMs = 0;
+uint32_t switchOperationStart = 0;
+uint32_t switchLastCommandAt = 0;
 uint32_t lastSwitchCheck = 0;
-int switchStableCount = 0;   // подряд чтений в допуске после switchMinMs
-int switchFrom = 0;          // откуда едем (логическое положение), 0 если не задано
-int switchTo = 0;            // куда едем; пишется в NVS на старте поворота
-#if SWITCH_HOME_ENABLED
-bool switchHomeActive = false;      // датчик положения 1 активен (с подавлением дребезга)
-bool switchHomeSearching = false;   // идёт автоматический поиск положения 1
-int switchHomeCount = 0;            // программный счётчик шагов во время поиска
-bool switchHomeRaw = false;         // сырое состояние датчика (до дребезга)
-uint32_t switchHomeSince = 0;       // момент последнего изменения сырого состояния
-bool switchHomeFailed = false;      // датчик не найден за предел прокрутки: блокировка до перезагрузки
-int switchHomeSearchedSteps = 0;    // сколько шагов уже прокручено в текущем поиске
-#endif
+uint32_t switchHomeStart = 0;
+uint32_t switchHomeSince = 0;
+uint32_t switchLastSampleAt = 0;
+int switchStableCount = 0;
+int switchStartAngle = 0;
+bool switchLinkKnown = false;
+const char *switchErrorText = "";
 
 // Перестройка привода КПЕ или вариометра в положение выбранной частоты
 struct Retune {
@@ -568,16 +594,20 @@ int stsReadByte(uint8_t id, uint8_t reg) {
 }
 
 // Цель положения; в многооборотном режиме может быть отрицательной, знак передаётся 15-м битом
-void setServoPosition(uint8_t id, int position) {
+void setServoPositionAtSpeed(uint8_t id, int position, uint16_t speed) {
   int goal = abs(position) | (position < 0 ? 0x8000 : 0);
   uint8_t params[8] = {
     STS_REG_ACC,
     SERVO_ACC,
     lowByte(goal), highByte(goal),
     0, 0,  // время не задаём - движение по скорости
-    lowByte(SERVO_SPEED), highByte(SERVO_SPEED),
+    lowByte(speed), highByte(speed),
   };
   stsTransfer(id, STS_INST_WRITE, params, sizeof(params));
+}
+
+void setServoPosition(uint8_t id, int position) {
+  setServoPositionAtSpeed(id, position, SERVO_SPEED);
 }
 
 void moveServos(int cap, int vario) {
@@ -655,10 +685,18 @@ const char *pttBlockReason() {
     return "вариометр не встал в положение";
   if (lfSwitching)
     return "переключение подстёжки НЧ";
-  if (switchMoving)
-    return "поворот переключателя БМЗ";
   if (servoSwitchPos < 0)
     return "нет связи с приводом переключателя БМЗ";
+  if (switchHomeFailed)
+    return "поиск положения 1 по геркону завершился ошибкой";
+  if (switchHomePending || switchHomeSearching || switchHomeSettling)
+    return "поиск положения 1 по геркону";
+  if (switchMoving)
+    return "движение переключателя БМЗ";
+  if (switchQueueCount > 0)
+    return "ожидание команды переключателя БМЗ";
+  if (!switchHomeKnown)
+    return "положение БМЗ не подтверждено";
   if (switchFailed)
     return "переключатель БМЗ не отвечает или не встал в положение";
   return nullptr;
@@ -754,14 +792,11 @@ void updateRadioFrequency() {
 
 void updateAutomaticControl() {
   updateRadioFrequency();
-  if (controlMode != ControlMode::Automatic) {
-    if (autoSwitchRecoveryPending && !transceiverTransmitting()) {
-      recoverSwitchAfterPower();
-      autoSwitchRecoveryPending = false;
-    }
+  if (controlMode != ControlMode::Automatic)
     return;
-  }
   if (pendingRadioRequest != 0 || radioFrequencyFailed)
+    return;
+  if (autoSwitchRecoveryPending)
     return;
   if (ampState != AMP_READY) {
     autoAppliedFreqKhz = 0;
@@ -773,16 +808,11 @@ void updateAutomaticControl() {
     return;
   }
   const Point &point = points[selection.index];
-  if (autoAppliedFreqKhz == point.freqKhz && !autoSwitchRecoveryPending)
+  if (autoAppliedFreqKhz == point.freqKhz)
     return;
   updatePtt();
   if (transceiverTransmitting() || millis() - pttOffSince < PTT_RELEASE_MS)
     return;
-  if (autoSwitchRecoveryPending) {
-    recoverSwitchAfterPower();
-    autoSwitchRecoveryPending = false;
-    return;
-  }
   currentFreqKhz = point.freqKhz;
   retuneServos(point.cap, point.vario);
   setSwitch(point.sw);
@@ -795,7 +825,15 @@ bool automaticEditingAllowed() {
   const AutoSelection selection = automaticSelection();
   return pendingRadioRequest == 0 && !radioFrequencyFailed && selection.index >= 0 &&
          currentFreqKhz == points[selection.index].freqKhz && autoAppliedFreqKhz == currentFreqKhz &&
-         !autoSwitchRecoveryPending && !capRetune.moving && !varioRetune.moving && !switchMoving;
+         !capRetune.moving && !varioRetune.moving;
+}
+
+bool switchCalibrationAllowedInAuto() {
+  const AutoSelection selection = automaticSelection();
+  return tuningMode && pendingRadioRequest == 0 && !radioFrequencyFailed &&
+         selection.index >= 0 && currentFreqKhz == points[selection.index].freqKhz &&
+         autoAppliedFreqKhz == currentFreqKhz && !capRetune.moving && !varioRetune.moving &&
+         !transceiverTransmitting();
 }
 
 // Ручное движение в режиме настройки: перестройку по частоте больше не отслеживаем
@@ -840,470 +878,38 @@ int coolingSeconds() {
   return elapsed < COOLDOWN_MS ? (COOLDOWN_MS - elapsed + 999) / 1000 : 0;
 }
 
-int wrapSteps(int steps) {
-  steps %= 4096;
-  return steps < 0 ? steps + 4096 : steps;
-}
+void startAmpPowerSequence();
 
-// Кратчайший путь по кругу от from до to, -2047..2048 шагов
-int shortestDelta(int from, int to) {
-  int delta = wrapSteps(to - from);
-  return delta > 2048 ? delta - 4096 : delta;
-}
-
-// --- положение переключателя БМЗ ---
-// Угол привода для положения 1..5 после оборота: 0°, 180°, 0°, 180°, 0°.
-// Шаг 180°, крайние из пяти положений разнесены на 4 шага = 2 оборота
-int switchAngleForPos(int pos) {
-  return wrapSteps((pos - 1) * SWITCH_STEPS_PER_POS);
-}
-
-// Абсолютная цель привода для положения 1..5: счёт шагов от нуля привода
-int switchGoalForPos(int pos) {
-  return switchBase + (pos - 1) * SWITCH_STEPS_PER_POS * SWITCH_DIRECTION;
-}
-
-void saveSwitchConfirmed(int pos) {
-  prefs.putUChar(PREFS_KEY_SW_POS, (uint8_t)pos);
-  prefs.putUChar(PREFS_KEY_SW_BUSY, 0);
-  prefs.putUChar(PREFS_KEY_SW_FROM, 0);
-  prefs.putUChar(PREFS_KEY_SW_TO, 0);
-}
-
-// Пишется в NVS до начала движения — чтобы после пропадания света знать задание
-void saveSwitchMoveJob(int from, int to) {
-  prefs.putUChar(PREFS_KEY_SW_FROM, (uint8_t)from);
-  prefs.putUChar(PREFS_KEY_SW_TO, (uint8_t)to);
-  prefs.putUChar(PREFS_KEY_SW_BUSY, 1);
-  // подтверждённое положение пока остаётся "from"
-  prefs.putUChar(PREFS_KEY_SW_POS, (uint8_t)from);
-}
-
-void clearSwitchMoveJob() {
-  prefs.putUChar(PREFS_KEY_SW_BUSY, 0);
-  prefs.putUChar(PREFS_KEY_SW_FROM, 0);
-  prefs.putUChar(PREFS_KEY_SW_TO, 0);
-}
-
-void loadSwitchStateFromNvs() {
-  currentSwitch = prefs.getUChar(PREFS_KEY_SW_POS, 0);
-  if (currentSwitch > SWITCH_POSITIONS)
-    currentSwitch = 0;
-  switchFrom = prefs.getUChar(PREFS_KEY_SW_FROM, 0);
-  switchTo = prefs.getUChar(PREFS_KEY_SW_TO, 0);
-  bool busy = prefs.getUChar(PREFS_KEY_SW_BUSY, 0) != 0;
-  appLogPrintf("switch NVS: pos=%d busy=%d from=%d to=%d\n",
-                currentSwitch, busy ? 1 : 0, switchFrom, switchTo);
-  if (busy && switchTo >= 1 && switchTo <= SWITCH_POSITIONS) {
-    // Задание было, питание пропало — восстановим в recoverSwitchAfterPower()
-    switchFailed = true;  // PTT запрещён, пока не разберёмся
-  } else if (busy) {
-    clearSwitchMoveJob();
-  }
-}
-
-// Вызывается при первом появлении связи с приводом БМЗ (старт ESP32 или вернулось 12 В).
-// Восстанавливает привязку абсолютного счёта к положению 1 (switchBase) и доводит
-// незавершённый поворот. Если питание терял сам привод посреди поворота, абсолютное
-// положение восстановить нельзя — нужна команда «Привести в ноль».
-bool moveSwitchToPos(int pos);
-bool startSwitchAngleMove(int targetAngle);
-bool readSwitchState(int &angle, int &goal, bool &counterValid);
-void finishSwitchMove();
-
-bool recoverSwitchAfterPower() {
-  int angle = 0;
-  int goal = 0;
-  bool counterValid = false;
-  if (!readSwitchState(angle, goal, counterValid))
-    return false;
-
-  bool busy = prefs.getUChar(PREFS_KEY_SW_BUSY, 0) != 0;
-  int from = prefs.getUChar(PREFS_KEY_SW_FROM, 0);
-  int to = prefs.getUChar(PREFS_KEY_SW_TO, 0);
-  int pos = prefs.getUChar(PREFS_KEY_SW_POS, 0);
-  if (pos > SWITCH_POSITIONS)
-    pos = 0;
-  if (busy && (to < 1 || to > SWITCH_POSITIONS)) {
-    clearSwitchMoveJob();
-    busy = false;
-  }
-
-  if (busy) {
-    // Поворот был прерван. Пока привод не терял питание, счёт оборотов цел, а прошлая цель —
-    // абсолютный адрес положения to: продолжаем движение к ней (повторная отправка не двигает
-    // вал, если он уже приехал).
-    if (!counterValid) {
-      // Привод обесточивался: число оборотов потеряно, где стоит переключатель — неизвестно
-      clearSwitchMoveJob();
-      switchBaseValid = false;
-      currentSwitch = 0;
-      switchFailed = true;
-      updatePtt();
-      appLogPrintf("switch recover: counter lost mid-move, «Привести в ноль» required");
-      return true;
-    }
-    switchBase = goal - (to - 1) * SWITCH_STEPS_PER_POS * SWITCH_DIRECTION;
-    switchBaseValid = true;
-    switchFrom = from;
-    switchTo = to;
-    switchFailed = false;
-    appLogPrintf("switch recover: resume %d -> %d (base %d)\n", from, to, switchBase);
-    if (!moveSwitchToPos(to)) {
-      switchFailed = true;
-      updatePtt();
-      return false;
-    }
-    return true;
-  }
-
-  // Поворот не начинался: переключатель физически на положении из NVS, поэтому текущий угол
-  // привода и задаёт привязку нуля
-  switchFrom = 0;
-  switchTo = 0;
-  if (pos >= 1 && pos <= SWITCH_POSITIONS) {
-    switchBase = angle - (pos - 1) * SWITCH_STEPS_PER_POS * SWITCH_DIRECTION;
-    switchBaseValid = true;
-    currentSwitch = pos;
-    switchFailed = false;
-    appLogPrintf("switch recover: pos=%d angle=%d base=%d\n", pos, angle, switchBase);
-  } else {
-    // Положение не задано: без нуля двигать переключатель нельзя
-    switchBaseValid = false;
-    currentSwitch = 0;
-    switchFailed = false;
-  }
-  updatePtt();
-  return true;
-}
-
-// Угол привода переключателя 0..4095 или -1, если привод не отвечает
-int readSwitchPos() {
-  int raw = stsReadPosition(SERVO_ID_SWITCH);
-  return raw < 0 ? -1 : wrapSteps(raw);
-}
-
-// Переводит привод переключателя в многооборотный режим: режим положения, оба ограничения угла 0.
-// Запись идёт при защите EEPROM - только в ОЗУ привода, до выключения его питания; поэтому
-// проверяется перед каждым поворотом (питание могло пропасть). В EEPROM привода ничего не пишется
-bool ensureSwitchMultiTurn() {
-  int mode = stsReadByte(SERVO_ID_SWITCH, STS_REG_MODE);
-  int minAngle = stsReadWord(SERVO_ID_SWITCH, STS_REG_MIN_ANGLE);
-  int maxAngle = stsReadWord(SERVO_ID_SWITCH, STS_REG_MAX_ANGLE);
-  if (mode < 0 || minAngle < 0 || maxAngle < 0)
-    return false;
-  if (mode == STS_MODE_POSITION && minAngle == 0 && maxAngle == 0)
-    return true;
-  stsWriteByte(SERVO_ID_SWITCH, STS_REG_LOCK, 1);
-  stsWriteByte(SERVO_ID_SWITCH, STS_REG_MODE, STS_MODE_POSITION);
-  stsWriteWord(SERVO_ID_SWITCH, STS_REG_MIN_ANGLE, 0);
-  stsWriteWord(SERVO_ID_SWITCH, STS_REG_MAX_ANGLE, 0);
-  if (stsReadByte(SERVO_ID_SWITCH, STS_REG_MODE) != STS_MODE_POSITION ||
-      stsReadWord(SERVO_ID_SWITCH, STS_REG_MIN_ANGLE) != 0 ||
-      stsReadWord(SERVO_ID_SWITCH, STS_REG_MAX_ANGLE) != 0)
-    return false;
-  appLogPrintf("switch servo: multi-turn mode set");
-  return true;
-}
-
-// Угол привода переключателя и его текущий счёт (абсолютные шаги). counterValid = false -
-// привод подавали питанием заново, число оборотов потеряно и счёт равен углу.
-// false - привод не отвечает.
-bool readSwitchState(int &angle, int &goal, bool &counterValid) {
-  angle = readSwitchPos();
-  if (angle < 0)
-    return false;
-  int torque = stsReadByte(SERVO_ID_SWITCH, STS_REG_TORQUE);
-  int raw = stsReadWord(SERVO_ID_SWITCH, STS_REG_GOAL);
-  if (torque < 0 || raw < 0)
-    return false;
-  counterValid = torque != 0;
-  goal = counterValid ? stsDecodeSigned(raw) : angle;
-  return true;
-}
-
-// Оценка времени движения на steps шагов при текущей SERVO_SPEED + запас
-uint32_t switchTravelMs(int steps) {
-  int absSteps = abs(steps);
-  uint32_t travel = SERVO_SPEED > 0
-                        ? (uint32_t)absSteps * 1000UL / SERVO_SPEED
-                        : (uint32_t)absSteps * 2UL;
-  return travel + SWITCH_TIMEOUT_BASE_MS;
-}
-
-// Общая подготовка к движению переключателя: снять PTT, выставить флаги и таймауты
-void beginSwitchMove(int finalAngle, int goal, int steps, const char *tag) {
-  bool pttWasOn = relayPttAvailable;
-  bool wasMoving = switchMoving;  // команда пришла во время прошлого поворота
-  switchMoving = true;
-  switchFailed = false;
-  switchStableCount = 0;
-  updatePtt();
-  if (pttWasOn)
-    delay(PTT_RELEASE_MS);
-  setServoPosition(SERVO_ID_SWITCH, goal);
-  switchGoalSent = goal;
-  switchTarget = finalAngle;  // ожидаемый угол по приезду
-  switchMoveStart = millis();
-  switchMinMs = switchTravelMs(steps);
-  // таймаут с запасом ~50%; при перенаправлении на ходу счёт привода известен неточно,
-  // поэтому добавляется время полного хода по всем положениям
-  switchTimeoutMs = switchMinMs + switchMinMs / 2 + 2000;
-  if (wasMoving)
-    switchTimeoutMs += switchTravelMs(SWITCH_POSITIONS * SWITCH_STEPS_PER_POS);
-  lastSwitchCheck = 0;
-  appLogPrintf("switch servo: %s steps=%d goal=%d min=%lums timeout=%lums\n",
-                tag, steps, goal, (unsigned long)switchMinMs, (unsigned long)switchTimeoutMs);
-}
-
-// Доехать до положения pos абсолютной целью switchGoalForPos(pos). Повторная отправка той же
-// цели вал не двигает, поэтому этот же вызов продолжает прерванный поворот.
-bool moveSwitchToPos(int pos) {
-  int angle = 0;
-  int goal = 0;
-  bool counterValid = false;
-  if (!readSwitchState(angle, goal, counterValid) || !ensureSwitchMultiTurn()) {
-    appLogPrintf("switch servo: no response");
-    return false;
-  }
-  int count = goal + shortestDelta(wrapSteps(goal), angle);
-  int target = switchGoalForPos(pos);
-  int steps = target - count;
-  switchZeroing = false;
-  // на ходу счёт привода известен только приблизительно: «уже на месте» засчитываем,
-  // лишь когда переключатель не едет
-  if (!switchMoving && abs(steps) <= SWITCH_TOLERANCE) {
-    finishSwitchMove();  // уже на месте — только подтвердить
-    return true;
-  }
-  beginSwitchMove(switchAngleForPos(pos), target, steps, "pos");
-  return true;
-}
-
-// Поворот к углу 0..4095 кратчайшим путём — только для «Привести в ноль»
-bool startSwitchAngleMove(int targetAngle) {
-  int angle = 0;
-  int goal = 0;
-  bool counterValid = false;
-  if (!readSwitchState(angle, goal, counterValid) || !ensureSwitchMultiTurn()) {
-    appLogPrintf("switch servo: no response");
-    return false;
-  }
-  int count = goal + shortestDelta(wrapSteps(goal), angle);
-  int delta = shortestDelta(angle, targetAngle);
-  if (abs(delta) <= SWITCH_TOLERANCE) {
-    switchGoalSent = count;
-    finishSwitchMove();
-    return true;
-  }
-  beginSwitchMove(targetAngle, count + delta, delta, "zero");
-  return true;
-}
-
-
-// Ставит переключатель БМЗ в положение 1..SWITCH_POSITIONS; 0 - положение не задано,
-// переключатель остаётся где был. Положения разнесены на 180°, цель абсолютная.
-// currentSwitch меняется только после приезда; на старте в NVS пишется задание from→to.
-bool setSwitch(int position) {
-  if (position < 0 || position > SWITCH_POSITIONS)
-    return false;
-  if (position == 0) {
-    currentSwitch = 0;
-    clearSwitchMoveJob();
-    saveSwitchConfirmed(0);
-    return true;
-  }
-  if (position == currentSwitch && !switchMoving && !switchFailed)
-    return true;
-  if (!switchBaseValid) {
-    // После обесточивания привода посреди поворота неизвестно, где стоит переключатель
-    switchFailed = true;
-    updatePtt();
-    appLogPrintf("switch servo: zero unknown, «Привести в ноль» required");
-    return false;
-  }
-  switchFrom = currentSwitch >= 1 ? currentSwitch : 0;
-  switchTo = position;
-  saveSwitchMoveJob(switchFrom, position);  // до движения — защита от пропадания света
-  if (!moveSwitchToPos(position)) {
-    switchFailed = true;
-    updatePtt();
-    return false;
-  }
-  // currentSwitch остаётся = from, станет = to в finishSwitchMove()
-  return true;
-}
-
-// Приезд переключателя: подтверждает положение в RAM и NVS.
-void finishSwitchMove() {
-  switchMoving = false;
-  switchStableCount = 0;
-  switchFailed = false;
-
-  if (switchZeroing) {
-    // «Привести в ноль»: текущее положение объявлено положением 1
-    switchZeroing = false;
-    switchBase = switchGoalSent;
-    switchBaseValid = true;
-    currentSwitch = 1;
-    switchFrom = 0;
-    switchTo = 0;
-    saveSwitchConfirmed(1);
-    appLogPrintf("switch servo: zero set, base=%d\n", switchBase);
-    updatePtt();
-    return;
-  }
-
-  int confirmed = switchTo >= 1 ? switchTo : currentSwitch;
-  currentSwitch = confirmed;
-  switchFrom = 0;
-  switchTo = 0;
-  saveSwitchConfirmed(confirmed);
-  appLogPrintf("switch servo: confirmed pos %d (saved to NVS)\n", confirmed);
-  updatePtt();
-}
-
-// Следит за поворотом переключателя.
-// На переезде в 2 положения (360°) угол проходит цель повторно — поэтому до switchMinMs
-// приезд не засчитываем; после — нужны SWITCH_STABLE_READS подряд попаданий в допуск.
-void updateSwitch() {
-  if (!switchMoving || millis() - lastSwitchCheck < SWITCH_CHECK_MS)
-    return;
-  lastSwitchCheck = millis();
-  uint32_t elapsed = millis() - switchMoveStart;
-  int current = readSwitchPos();
-  if (current >= 0)
-    servoSwitchPos = current;
-
-  bool inTol = current >= 0 && abs(shortestDelta(current, switchTarget)) <= SWITCH_TOLERANCE;
-  if (elapsed >= switchMinMs && inTol) {
-    switchStableCount++;
-    if (switchStableCount >= SWITCH_STABLE_READS) {
-      appLogPrintf("switch servo: reached %d after %lums\n", current, (unsigned long)elapsed);
-      finishSwitchMove();
-    }
-  } else {
-    switchStableCount = 0;
-  }
-
-  if (switchMoving && elapsed > switchTimeoutMs) {
-    switchMoving = false;
-    switchFailed = true;
-    switchStableCount = 0;
-    // Задание from→to остаётся в NVS (busy=1) — после перезагрузки попробуем доехать
-    appLogPrintf("switch servo: timeout (job %d -> %d kept in NVS)\n", switchFrom, switchTo);
-    updatePtt();
-  }
-}
-
-#if SWITCH_HOME_ENABLED
-// Датчик в положении 1 (угол 0°): сбросить счёт оборотов привода к углу (режим 3 -> 0 в ОЗУ,
-// после чего счёт = углу = 0) и объявить положение 1 привязкой к чистому нулю. Сброс снимает
-// удержание, поэтому следом задаём цель 0, чтобы остаться на месте и вернуть удержание.
-void declareSwitchHome() {
-  stsWriteByte(SERVO_ID_SWITCH, STS_REG_LOCK, 1);
-  stsWriteByte(SERVO_ID_SWITCH, STS_REG_MODE, STS_MODE_STEP);
-  stsWriteByte(SERVO_ID_SWITCH, STS_REG_MODE, STS_MODE_POSITION);
-  setServoPosition(SERVO_ID_SWITCH, 0);
-  switchBase = 0;
-  switchBaseValid = true;
-  currentSwitch = 1;
-  switchFrom = 0;
-  switchTo = 0;
-  switchFailed = false;
-  switchHomeSearching = false;
-  switchHomeFailed = false;
-  saveSwitchConfirmed(1);
-  appLogPrintf("switch servo: home found, base=0");
-  updatePtt();
-}
-
-// Автоматический поиск положения 1 по фотодатчику после пропадания питания приводов.
-// Датчик физически стоит на положении 1 и однозначно различает его среди положений с
-// одинаковым углом (1/3/5). Если после включения БМЗ уже в положении 1 — калибровка фактически
-// прошла, привязка объявляется сразу. Иначе привод вращается небольшими шагами (< пол-оборота,
-// чтобы счёт не был неоднозначным), пока датчик не сработает; если за SWITCH_HOME_SEARCH_LIMIT
-// шагов датчик не найден — ошибка и блокировка (switchHomeFailed). Проверка выполняется один
-// раз после включения. PTT на время поиска уже запрещён (switchFailed = true).
-void updateSwitchHome() {
-  if (switchBaseValid || switchHomeFailed)
-    return;
-  if (servoSwitchPos < 0 || switchMoving || switchZeroing)
-    return;
-
-  // датчик с подавлением дребезга
-  const bool raw = digitalRead(SWITCH_HOME_PIN) == SWITCH_HOME_ACTIVE_LEVEL;
-  if (raw != switchHomeRaw) {
-    switchHomeRaw = raw;
-    switchHomeSince = millis();
-  }
-  const bool active = raw && millis() - switchHomeSince >= SWITCH_HOME_DEBOUNCE_MS;
-  if (active != switchHomeActive) {
-    switchHomeActive = active;
-    appLogPrintf("switch home sensor -> %s", active ? "active" : "inactive");
-  }
-
-  if (!switchHomeSearching) {
-    if (!ensureSwitchMultiTurn())
-      return;
-    // БМЗ мог уже стоять в положении ДОМА — калибровка прошла, вращать не нужно
-    if (active) {
-      declareSwitchHome();
-      return;
-    }
-    int angle = 0, goal = 0;
-    bool counterValid = false;
-    if (!readSwitchState(angle, goal, counterValid))
-      return;
-    switchHomeCount = goal + shortestDelta(wrapSteps(goal), angle);
-    switchHomeSearchedSteps = 0;
-    switchHomeSearching = true;
-    appLogPrintf("switch servo: home search start, count=%d", switchHomeCount);
-  }
-
-  if (active) {
-    declareSwitchHome();
-    return;
-  }
-
-  // превышен предел прокрутки — датчик не найден, блокировка до перезагрузки
-  if (switchHomeSearchedSteps >= SWITCH_HOME_SEARCH_LIMIT) {
-    switchHomeSearching = false;
-    switchHomeFailed = true;
-    switchFailed = true;
-    appLogPrintf("switch servo: датчик стартового положения БМЗ не найден (лимит %d шагов)",
-                 SWITCH_HOME_SEARCH_LIMIT);
-    updatePtt();
-    return;
-  }
-
-  // шаг вперёд, только когда привод встал на предыдущую цель
-  const int angle = readSwitchPos();
-  if (angle >= 0 && abs(shortestDelta(angle, wrapSteps(switchHomeCount))) <= SWITCH_TOLERANCE) {
-    switchHomeCount += SWITCH_HOME_STEP;
-    switchHomeSearchedSteps += SWITCH_HOME_STEP;
-    setServoPosition(SERVO_ID_SWITCH, switchHomeCount);
-  }
-}
-#endif
+#include "SwitchControl.inc"
 
 void setAmpState(AmpState next) {
   ampState = next;
   ampStateSince = millis();
 }
 
-void ampPowerOn() {
+void startAmpPowerSequence() {
   if (ampState != AMP_OFF)
     return;
   protectionLatched = false;
   relayPower = true;
   setRelay(RELAY_POWER_PIN, true);
   setAmpState(AMP_SOFTSTART);
-  appLogPrintf("amp: power on, soft start");
+  appLogPrintf("amp: power on, soft start after switch position 1 confirmed");
+}
+
+void ampPowerOn() {
+  if (ampState != AMP_OFF || ampStartPending)
+    return;
+  switchForceInvalidationPending = false;
+  ampStartPending = true;
+  appLogPrintf("amp: power-on requested; confirming switch position 1 first");
+  requestSwitchHome(true);
+  updatePtt();
 }
 
 void ampPowerOff(bool force) {
-  // Снять разрешение PTT и анодное до отключения питания.
+  ampStartPending = false;
+  // PTT and high voltage are removed immediately; normal off cools while the switch returns home.
   setAmpState(force ? AMP_OFF : AMP_COOLING);
   updatePtt();
   relayHv = false;
@@ -1313,16 +919,24 @@ void ampPowerOff(bool force) {
   lfBoost = false;
   setRelay(RELAY_LF_BOOST_PIN, false);
   if (!force) {
-    // охлаждение: анодное снято, 220В держим - вентилятор обдувает лампу
-    appLogPrintf("amp: cooling, 220V kept for fan");
+    cancelSwitchQueue("выключение усилителя имеет приоритет");
+    switchShutdownReturnPending = true;
+    appLogPrintf("amp: cooling, returning switch to position 1 in background");
     return;
   }
+  cancelSwitchQueue("немедленное выключение");
+  switchHomePending = false;
+  switchShutdownReturnPending = false;
+  if (switchOperation != SWITCH_OP_IDLE)
+    switchForceInvalidationPending = true;
+  else
+    markSwitchUnknown();
   relaySoftstart = false;
   setRelay(RELAY_SOFTSTART_PIN, false);
   delay(PTT_RELEASE_MS);
   relayPower = false;
   setRelay(RELAY_POWER_PIN, false);
-  appLogPrintf("amp: power off");
+  appLogPrintf("amp: force power off; switch reference will be searched on next start");
 }
 
 // Последовательность включения, защита и разрешение PTT
@@ -1424,14 +1038,15 @@ void pollServos() {
     appLogPrintf("vario servo: link restored");
     startRetune(varioRetune, currentVario);
   }
-  // Первое появление связи с приводом БМЗ после старта/пропадания 12 В —
-  // восстановить привязку нуля и довезти прерванный поворот
-  if (switchBefore < 0 && servoSwitchPos >= 0) {
-    appLogPrintf("switch servo: link up, angle=%d\n", servoSwitchPos);
-    if (controlMode == ControlMode::Automatic)
-      autoSwitchRecoveryPending = true;
-    else
-      recoverSwitchAfterPower();
+  if (switchBefore >= 0 && servoSwitchPos < 0) {
+    handleSwitchLinkLost();
+  } else if (switchBefore < 0 && servoSwitchPos >= 0) {
+    switchLinkKnown = true;
+    switchFailed = false;
+    switchErrorText = "";
+    appLogPrintf("switch: servo ID 3 communication restored, angle=%d", servoSwitchPos);
+    autoSwitchRecoveryPending = controlMode == ControlMode::Automatic;
+    requestSwitchHome(false);
   }
   updatePtt();  // связь с приводами влияет на разрешение PTT
 }
@@ -1445,13 +1060,16 @@ void sendState() {
   const Point *p = findPoint(currentFreqKhz);
   String json = "{\"freq\":" + String(currentFreqKhz) + ",\"cap\":" + String(currentCap) +
                 ",\"vario\":" + String(currentVario) + ",\"sw\":" + String(currentSwitch) +
-                ",\"swmax\":" + String(SWITCH_POSITIONS) + ",\"swFrom\":" + String(switchFrom) + ",\"swTo\":" + String(switchTo) + ",\"swZero\":" + jsonBool(switchBaseValid) + ",\"tuning\":" + (tuningMode ? "true" : "false") +
+                ",\"swmax\":" + String(SWITCH_POSITIONS) + ",\"swZero\":" + jsonBool(switchHomeKnown) +
+                ",\"swQueue\":" + String(switchQueueCount) + ",\"swQueueBusy\":" + jsonBool(switchBusy()) +
+                ",\"swError\":\"" + String(switchErrorText) + "\",\"tuning\":" + (tuningMode ? "true" : "false") +
                 ",\"saved\":" + (p && p->saved ? "true" : "false") +
                 ",\"pcap\":" + String(p ? p->cap : -1) + ",\"pvario\":" + String(p ? p->vario : -1) +
                 ",\"psw\":" + String(p ? p->sw : 0) + ",\"plf\":" + String(p ? p->lf : 0);
   const char *reason = pttBlockReason();
   json += String(",\"amp\":\"") + ampStateName() + "\",\"remain\":" + String(ampRemainSeconds()) +
           ",\"power\":" + jsonBool(relayPower) + ",\"soft\":" + jsonBool(relaySoftstart) +
+          ",\"ampStartPending\":" + jsonBool(ampStartPending) +
           ",\"anodePsu\":" + jsonBool(relayAnodePsu) + ",\"anode\":" + jsonBool(relayHv) +
           ",\"lf\":" + jsonBool(lfBoost) +
           ",\"protect\":" + jsonBool(protectionInput.active) + ",\"protectLatched\":" + jsonBool(protectionLatched) +
@@ -1462,8 +1080,11 @@ void sendState() {
           ",\"swFailed\":" + jsonBool(switchFailed) +
 #if SWITCH_HOME_ENABLED
           ",\"swHome\":" + jsonBool(switchHomeActive) + ",\"swHomeSearch\":" + jsonBool(switchHomeSearching) +
+          ",\"swHomeSettling\":" + jsonBool(switchHomeSettling) +
+          ",\"swHomeSteps\":" + String(switchHomeSearchedSteps) +
           ",\"swHomeFailed\":" + jsonBool(switchHomeFailed) +
 #endif
+          ",\"swCorrecting\":" + jsonBool(switchCorrecting) +
           ",\"capMoving\":" + jsonBool(capRetune.moving) + ",\"capFailed\":" + jsonBool(capRetune.failed) +
           ",\"varioMoving\":" + jsonBool(varioRetune.moving) + ",\"varioFailed\":" + jsonBool(varioRetune.failed) +
           ",\"api\":" + String(WWW_API_VERSION) + ",\"logsEnabled\":" + jsonBool(appLogEnabled()) +
@@ -1792,16 +1413,11 @@ void handleMove() {
   }
   int cap = server.hasArg("cap") ? server.arg("cap").toInt() : currentCap;
   int vario = server.hasArg("vario") ? server.arg("vario").toInt() : currentVario;
+  int switchPosition = 0;
   if (server.hasArg("sw")) {
-    int sw = server.arg("sw").toInt();
-    if (sw < 1 || sw > SWITCH_POSITIONS) {
+    switchPosition = server.arg("sw").toInt();
+    if (switchPosition < 1 || switchPosition > SWITCH_POSITIONS) {
       sendError(400, "нет такого положения БМЗ");
-      return;
-    }
-    if (!setSwitch(sw)) {
-      sendError(503, switchBaseValid
-                         ? "переключатель БМЗ не отвечает"
-                         : "положение переключателя БМЗ неизвестно, нажмите «Привести в ноль»");
       return;
     }
   }
@@ -1812,6 +1428,10 @@ void handleMove() {
       return;
     }
     boost = server.arg("lf").toInt() != 0;
+  }
+  if (switchPosition > 0 && !setSwitch(switchPosition)) {
+    sendError(429, "очередь команд БМЗ заполнена");
+    return;
   }
   if (server.hasArg("cap") || server.hasArg("vario"))
     cancelRetune();
@@ -1955,12 +1575,10 @@ void handleProtectionReset() {
   sendState();
 }
 
-// Сервис: привести привод переключателя в ноль. Ноль привода объявляется положением 1:
-// при наладке переключатель механически выставляется в положение 1 при вале привода в нуле.
-// Работает и при выключенном усилителе
+// Сервис: привести только вал серво к углу 0°. Логическая позиция после приезда неизвестна.
 void handleSwitchZero() {
   if (controlMode == ControlMode::Automatic &&
-      (!tuningMode || !automaticEditingAllowed() || transceiverTransmitting())) {
+      !switchCalibrationAllowedInAuto()) {
     sendError(409, "для калибровки в авто включите настройку и отпустите PTT");
     return;
   }
@@ -1968,31 +1586,22 @@ void handleSwitchZero() {
     sendError(409, "идёт включение усилителя, управление заблокировано");
     return;
   }
-  if (switchMoving) {
-    // Ноль задаётся только из неподвижного положения: при движении абсолютный счёт
-    // приблизительный (известен только с точностью до оборота)
-    sendError(409, "переключатель поворачивается, подождите");
+  if (servoSwitchPos < 0) {
+    sendError(503, "нет связи с приводом БМЗ");
     return;
   }
-  switchZeroing = true;
-  switchFrom = currentSwitch >= 1 ? currentSwitch : 0;
-  switchTo = 1;
-  saveSwitchMoveJob(switchFrom, 1);
-  if (!startSwitchAngleMove(0)) {
-    switchZeroing = false;
-    clearSwitchMoveJob();
-    sendError(503, "переключатель БМЗ не отвечает");
+  if (!requestSwitchZeroFromPanel()) {
+    sendError(429, "очередь команд БМЗ заполнена");
     return;
   }
-  // currentSwitch = 1 только после приезда (finishSwitchMove)
+  appLogPrintf("switch: service request queued: shaft to 0 degrees");
   sendState();
 }
 
-// Прокрутка переключателя БМЗ на одно положение для калибровки: dir=next (+1 положение,
-// 180°) или dir=prev (-1 положение). Требует известной привязки нуля («Привести в ноль»).
+// Прокрутка переключателя на одно положение; запрос сохраняется в FIFO при занятом приводе.
 void handleSwitchJog() {
   if (controlMode == ControlMode::Automatic &&
-      (!tuningMode || !automaticEditingAllowed() || transceiverTransmitting())) {
+      !switchCalibrationAllowedInAuto()) {
     sendError(409, "для калибровки в авто включите настройку и отпустите PTT");
     return;
   }
@@ -2005,27 +1614,33 @@ void handleSwitchJog() {
     sendError(400, "укажите dir=next или dir=prev");
     return;
   }
-  if (!switchBaseValid) {
-    sendError(409, "положение переключателя неизвестно, нажмите «Привести в ноль»");
+  const SwitchCommandType type = dir == "next" ? SWITCH_CMD_NEXT : SWITCH_CMD_PREVIOUS;
+  if (!enqueueSwitchCommand(type, 0)) {
+    sendError(429, "очередь команд БМЗ заполнена");
     return;
   }
-  if (switchMoving) {
-    sendError(409, "переключатель поворачивается, подождите");
+  appLogPrintf("switch: service request queued: %s", dir.c_str());
+  sendState();
+}
+
+void handleSwitchHome() {
+  if (controlMode == ControlMode::Automatic && !switchCalibrationAllowedInAuto()) {
+    sendError(409, "для калибровки в авто включите настройку и отпустите PTT");
     return;
   }
-  int target = currentSwitch;
-  if (dir == "next")
-    target = currentSwitch < SWITCH_POSITIONS ? currentSwitch + 1 : currentSwitch;
-  else
-    target = currentSwitch > 1 ? currentSwitch - 1 : currentSwitch;
-  if (target == currentSwitch) {
-    sendError(409, dir == "next" ? "это последнее положение" : "это первое положение");
+  if (switchCalibLocked()) {
+    sendError(409, "идёт включение усилителя, управление заблокировано");
     return;
   }
-  if (!setSwitch(target)) {
-    sendError(503, "переключатель БМЗ не отвечает");
+  if (servoSwitchPos < 0) {
+    sendError(503, "нет связи с приводом БМЗ");
     return;
   }
+  if (!requestSwitchHomeFromPanel()) {
+    sendError(429, "очередь команд БМЗ заполнена");
+    return;
+  }
+  appLogPrintf("switch: service request queued: find position 1 by reed sensor");
   sendState();
 }
 
@@ -2197,6 +1812,7 @@ void setup() {
   server.on("/api/servo/scan", HTTP_POST, handleServoScan);
   server.on("/api/servo/id", HTTP_POST, handleServoId);
   server.on("/api/switch/zero", HTTP_POST, handleSwitchZero);
+  server.on("/api/switch/home", HTTP_POST, handleSwitchHome);
   server.on("/api/switch/jog", HTTP_POST, handleSwitchJog);
   server.begin();
   appLogPrintf("HTTP: server ready on port 80");
@@ -2207,9 +1823,6 @@ void loop() {
   updateAmp();
   pollServos();
   updateSwitch();
-#if SWITCH_HOME_ENABLED
-  updateSwitchHome();
-#endif
   updateRetune();
   server.handleClient();
 }
