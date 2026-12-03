@@ -8,6 +8,10 @@ int shortestDelta(int from, int to) {
   return delta > 2048 ? delta - 4096 : delta;
 }
 
+bool switchAngleNearZero(int angle) {
+  return angle >= 0 && abs(shortestDelta(angle, 0)) <= SWITCH_TOLERANCE;
+}
+
 int switchAngleForPos(int pos) {
   return wrapSteps((pos - 1) * SWITCH_STEPS_PER_POS);
 }
@@ -47,8 +51,8 @@ bool ensureSwitchMultiTurn() {
          stsReadWord(SERVO_ID_SWITCH, STS_REG_MAX_ANGLE) == 0;
 }
 
-uint32_t switchTravelMs(int steps) {
-  const uint32_t travel = (uint32_t)abs(steps) * 1000UL / SWITCH_SERVO_SPEED;
+uint32_t switchTravelMs(int steps, uint16_t speed) {
+  const uint32_t travel = (uint32_t)abs(steps) * 1000UL / speed;
   return travel + SWITCH_TIMEOUT_BASE_MS;
 }
 
@@ -58,6 +62,10 @@ bool switchOperationIsHome() {
          switchOperation == SWITCH_OP_HOME_STOP ||
          switchOperation == SWITCH_OP_HOME_SETTLE ||
          switchOperation == SWITCH_OP_HOME_FINALIZE;
+}
+
+uint16_t switchOperationSpeed() {
+  return switchOperationIsHome() ? SWITCH_HOME_SERVO_SPEED : SWITCH_SERVO_SPEED;
 }
 
 bool switchBusy() {
@@ -172,15 +180,17 @@ void beginSwitchMotion(int goal, int targetAngle, int targetPosition,
   switchCorrectionCount = 0;
   switchOperationStart = millis();
   switchLastCommandAt = switchOperationStart;
-  switchTimeoutMs = switchTravelMs(steps) * 2 + 2000;
+  const uint16_t speed = switchOperationSpeed();
+  switchTimeoutMs = switchTravelMs(steps, speed) * 2 + 2000;
   switchLastSampleAt = switchOperationStart;
   if (operation == SWITCH_OP_HOME_SETTLE || operation == SWITCH_OP_HOME_FINALIZE)
     switchHomeSettling = true;
   updatePtt();
   if (pttWasOn)
     delay(PTT_RELEASE_MS);
-  setServoPositionAtSpeed(SERVO_ID_SWITCH, goal, SWITCH_SERVO_SPEED);
-  appLogPrintf("switch: move goal=%d angle=%d logical=%d", goal, switchTarget, targetPosition);
+  setServoPositionAtSpeed(SERVO_ID_SWITCH, goal, speed);
+  appLogPrintf("switch: move goal=%d angle=%d logical=%d speed=%u", goal, switchTarget,
+               targetPosition, speed);
 }
 
 bool resetSwitchCounterAtCurrentAngle(bool forHome) {
@@ -218,7 +228,8 @@ bool resetSwitchCounterAtCurrentAngle(bool forHome) {
   switchStableCount = 0;
   switchCorrecting = false;
   switchCorrectionCount = 0;
-  setServoPositionAtSpeed(SERVO_ID_SWITCH, angle, SWITCH_SERVO_SPEED);
+  setServoPositionAtSpeed(SERVO_ID_SWITCH, angle,
+                          forHome ? SWITCH_HOME_SERVO_SPEED : SWITCH_SERVO_SPEED);
   return true;
 }
 
@@ -373,7 +384,7 @@ bool requestSwitchZeroFromPanel() {
 }
 
 void declareSwitchHome() {
-  if (!switchHomeActive || switchLastPosition != 0 ||
+  if (!switchHomeActive || !switchAngleNearZero(switchLastPosition) ||
       stsReadByte(SERVO_ID_SWITCH, STS_REG_MOVING) != 0) {
     failSwitchOperation("геркон или угол изменился до фиксации положения 1", true);
     return;
@@ -383,7 +394,7 @@ void declareSwitchHome() {
   stsWriteByte(SERVO_ID_SWITCH, STS_REG_MODE, STS_MODE_POSITION);
   delay(5);
   const int angle = readSwitchPos();
-  if (angle != 0) {
+  if (!switchAngleNearZero(angle)) {
     failSwitchOperation("после сброса счёта серво не осталось на угле 0°", true);
     return;
   }
@@ -406,7 +417,7 @@ void declareSwitchHome() {
   switchLastSampleAt = switchOperationStart;
   switchMoving = true;
   switchStableCount = 0;
-  setServoPositionAtSpeed(SERVO_ID_SWITCH, 0, SWITCH_SERVO_SPEED);
+  setServoPositionAtSpeed(SERVO_ID_SWITCH, 0, SWITCH_HOME_SERVO_SPEED);
   appLogPrintf("switch: home reference reset; verifying final sensor and angle");
 }
 
@@ -498,7 +509,7 @@ void finishSwitchMotion() {
       failSwitchOperation("геркон не активен после доводки к 0°", true);
       return;
     }
-    if (switchLastPosition != 0) {
+    if (!switchAngleNearZero(switchLastPosition)) {
       failSwitchOperation("вал не дошёл точно до угла 0°", true);
       return;
     }
@@ -506,7 +517,7 @@ void finishSwitchMotion() {
     return;
   }
   if (finishedOperation == SWITCH_OP_HOME_FINALIZE) {
-    if (!switchHomeActive || switchLastPosition != 0) {
+    if (!switchHomeActive || !switchAngleNearZero(switchLastPosition)) {
       failSwitchOperation("датчик или угол не подтверждён после фиксации home", true);
       return;
     }
@@ -650,7 +661,7 @@ void stopHomeSearchAtCurrentCount() {
   switchLastSampleAt = switchOperationStart;
   switchStableCount = 0;
   switchMoving = true;
-  setServoPositionAtSpeed(SERVO_ID_SWITCH, switchGoal, SWITCH_SERVO_SPEED);
+  setServoPositionAtSpeed(SERVO_ID_SWITCH, switchGoal, SWITCH_HOME_SERVO_SPEED);
   appLogPrintf("switch: stopping scan after debounced sensor activation");
 }
 
@@ -716,7 +727,7 @@ void updateSwitch() {
   const bool exactHomeAngle = switchOperation != SWITCH_OP_HOME_SETTLE &&
                               switchOperation != SWITCH_OP_HOME_FINALIZE
                                   ? abs(shortestDelta(angle, switchTarget)) <= SWITCH_TOLERANCE
-                                  : angle == 0;
+                                  : switchAngleNearZero(angle);
   const bool countInTolerance = abs(switchStepCount - switchGoal) <= SWITCH_TOLERANCE;
   if (countInTolerance && exactHomeAngle) {
     switchStableCount++;
@@ -735,7 +746,7 @@ void updateSwitch() {
   switchCorrectionCount++;
   switchCorrecting = true;
   switchLastCommandAt = now;
-  setServoPositionAtSpeed(SERVO_ID_SWITCH, switchGoal, SWITCH_SERVO_SPEED);
+  setServoPositionAtSpeed(SERVO_ID_SWITCH, switchGoal, switchOperationSpeed());
   appLogPrintf("switch: correction %d/%d to goal %d", switchCorrectionCount,
                SWITCH_MAX_CORRECTIONS, switchGoal);
 }

@@ -76,7 +76,8 @@ const uint8_t SERVO_ID_SWITCH = 3;
 const int SWITCH_STEPS_PER_POS = 2048;    // одно положение БМЗ = 180° = пол-оборота привода
 const int SWITCH_DIRECTION = -1;          // +1 - номер положения растёт с ростом счёта, -1 - наоборот
 const int SWITCH_TOLERANCE = 20;          // шагов: допуск, при котором переключатель считается вставшим
-const uint16_t SWITCH_SERVO_SPEED = 1000; // отдельная скорость ID 3, шагов/с
+const uint16_t SWITCH_SERVO_SPEED = 1500;      // обычные перемещения ID 3, шагов/с
+const uint16_t SWITCH_HOME_SERVO_SPEED = 1000; // поиск и доводка по геркону, шагов/с
 const uint32_t SWITCH_TIMEOUT_BASE_MS = 3000;
 const uint32_t SWITCH_CHECK_MS = 50;
 const uint32_t SWITCH_MAX_SAMPLE_GAP_MS = 500;
@@ -673,8 +674,6 @@ const char *pttBlockReason() {
   const char *automatic = automaticBlockReason();
   if (automatic)
     return automatic;
-  if (capRetune.moving || varioRetune.moving)
-    return "перестройка КПЕ и вариометра";
   if (servoCapPos < 0)
     return "нет связи с приводом КПЕ";
   if (servoVarioPos < 0)
@@ -715,17 +714,13 @@ void updatePtt() {
   }
 }
 
-// Начинает перестройку привода КПЕ или вариометра. PTT снимается до начала движения,
-// возвращается в updateRetune(), когда привод встанет. Цель отправляется всегда, даже прежняя:
-// привод мог потерять питание и удержание
+// Начинает перестройку привода КПЕ или вариометра. Движение этих приводов не блокирует PTT.
+// Цель отправляется всегда, даже прежняя: привод мог потерять питание и удержание.
 void startRetune(Retune &r, int target) {
-  bool pttWasOn = relayPttAvailable;
   r.moving = true;
   r.failed = false;
   r.target = target;
   updatePtt();
-  if (pttWasOn)
-    delay(PTT_RELEASE_MS);
   setServoPosition(r.id, target);
   retuneStart = millis();
   lastRetuneCheck = 0;
