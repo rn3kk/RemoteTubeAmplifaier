@@ -805,7 +805,10 @@ void updateSwitch() {
   }
 
   if (now - switchOperationStart > switchTimeoutMs) {
-    failSwitchOperation("таймаут движения", switchOperationIsHome());
+    const char *reason = switchOperation == SWITCH_OP_HOME_SEARCH
+                             ? "точка поиска геркона не достигнута за таймаут шага"
+                             : "таймаут движения";
+    failSwitchOperation(reason, switchOperationIsHome());
     return;
   }
 
@@ -830,7 +833,8 @@ void updateSwitch() {
   switchStableCount = 0;
   if (now - switchLastCommandAt < 200)
     return;
-  if (switchCorrectionCount >= SWITCH_MAX_CORRECTIONS) {
+  const bool homeScan = switchOperation == SWITCH_OP_HOME_SEARCH;
+  if (!homeScan && switchCorrectionCount >= SWITCH_MAX_CORRECTIONS) {
     failSwitchOperation("привод остановился не у цели после двух повторных команд",
                         switchOperationIsHome());
     return;
@@ -839,8 +843,16 @@ void updateSwitch() {
   switchCorrecting = true;
   switchLastCommandAt = now;
   setServoPositionAtSpeed(SERVO_ID_SWITCH, switchGoal, switchOperationSpeed());
-  appLogPrintf("switch: повтор команды цели %d/%d angle=%d count=%d goal=%d countError=%d targetAngle=%d moving=%d reed=%s",
-               switchCorrectionCount, SWITCH_MAX_CORRECTIONS, angle, switchStepCount,
-               switchGoal, switchGoal - switchStepCount, switchTarget, moving,
-               switchHomeActive ? "active" : "inactive");
+  if (homeScan) {
+    if (switchCorrectionCount == 1 || switchCorrectionCount % 5 == 0)
+      appLogPrintf("switch: повтор шага поиска геркона №%d angle=%d count=%d goal=%d countError=%d targetAngle=%d moving=%d reed=%s",
+                   switchCorrectionCount, angle, switchStepCount, switchGoal,
+                   switchGoal - switchStepCount, switchTarget, moving,
+                   switchHomeActive ? "active" : "inactive");
+  } else {
+    appLogPrintf("switch: повтор команды цели %d/%d angle=%d count=%d goal=%d countError=%d targetAngle=%d moving=%d reed=%s",
+                 switchCorrectionCount, SWITCH_MAX_CORRECTIONS, angle, switchStepCount,
+                 switchGoal, switchGoal - switchStepCount, switchTarget, moving,
+                 switchHomeActive ? "active" : "inactive");
+  }
 }
