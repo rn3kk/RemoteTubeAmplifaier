@@ -1,4 +1,4 @@
-const API_VERSION = 13;  // должна совпадать с WWW_API_VERSION в прошивке
+const API_VERSION = 14;  // должна совпадать с WWW_API_VERSION в прошивке
 const TUNE_MAX = 2162;  // КПЕ и вариометр: 190° = 180° + 10° запас на проворот
 const MAX_FOR = {cap: TUNE_MAX, vario: TUNE_MAX};
 const STEPS = [-100, -10, -1, 1, 10, 100];
@@ -336,20 +336,17 @@ function showAmp(s) {
   chip('c-cap', servoChipClass(s.servoCap, s.capMoving, s.capFailed), 'КПЕ: ' + servoChipText(s.servoCap, s.capMoving, s.capFailed));
   let swText, swClass;
   if (s.swHomeSearch) {
-    swText = s.swHomeSettling ? 'возврат в центр зоны геркона…' : 'поиск границ зоны геркона…';
+    swText = s.swHomeChecking ? 'проверка геркона на 0°…' : 'поиск геркона шагами по 180°…';
     swClass = 'wait';
   } else if (s.swHomeFailed) {
-    swText = s.swError || 'поиск положения 1 завершился ошибкой';
+    swText = s.swError || 'поиск геркона завершился ошибкой';
     swClass = 'bad';
   } else if (s.servoSwitch < 0) {
     swText = 'нет связи';
     swClass = 'bad';
   } else if (s.swZero === false) {
-    swText = s.swError || 'положение неизвестно — найдите положение 1 по геркону';
+    swText = s.swError || 'положение не подтверждено — запустите поиск геркона';
     swClass = 'bad';
-  } else if (s.swCorrecting) {
-    swText = 'повтор команды цели';
-    swClass = 'wait';
   } else if (s.swMoving) {
     swText = 'поворот';
     swClass = 'wait';
@@ -367,9 +364,10 @@ function showAmp(s) {
   $('swpos').textContent = s.servoSwitch < 0 ? 'нет связи' : withDegrees(s.servoSwitch);
   $('swhomestatus').textContent = s.servoSwitch < 0
     ? 'Геркон: нет связи с приводом'
-    : 'Геркон положения 1: ' + (s.swHome ? 'активен' : 'не активен');
+    : !s.swHomeSampleKnown ? 'Геркон: ещё не проверялся на 0°'
+    : 'Последняя проверка геркона: ' + (s.swHome ? 'активен' : 'не активен');
   $('switchstate').textContent = s.swHomeSearch
-    ? (s.swHomeSettling ? 'Возврат к центру зоны геркона.' : 'Поиск границ зоны геркона. Пройдено шагов: ' + s.swHomeSteps + '.')
+    ? (s.swHomeChecking ? 'Проверка геркона при остановке на 0°.' : 'Поиск в одном направлении; пройдено шагов: ' + s.swHomeSteps + '.')
     : s.swQueue > 0 ? 'Ожидающих команд: ' + s.swQueue + '.'
     : s.swError ? 'Ошибка: ' + s.swError
     : s.swZero ? 'Положение подтверждено.' : 'Положение не подтверждено.';
@@ -554,14 +552,14 @@ const SERVO_NAMES = {1: 'КПЕ', 2: 'вариометр', 3: 'переключ�
 $('swzero').onclick = () => {
   post('/api/switch/zero').then(s => {
     showState(s);
-    serviceMessage('Команда поставлена в очередь: вал серво будет приведён к 0°. Логическое положение после этого потребуется найти по геркону.');
+    serviceMessage('Команда поставлена в очередь: серво повернётся в выбранном направлении к следующему 0°.');
   }).catch(serviceError);
 };
 
 $('swhome').onclick = () => {
   post('/api/switch/home').then(s => {
     showState(s);
-    serviceMessage('Поиск положения 1 по геркону поставлен в очередь.');
+    serviceMessage('Однонаправленный поиск геркона поставлен в очередь.');
   }).catch(serviceError);
 };
 

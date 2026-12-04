@@ -65,26 +65,21 @@ const int RELAY_3000V_TO_TUBE_PIN = 42;  // реле 5: подача анодн�
 const int RELAY_PTT_AVAILABLE_PIN = 15;  // реле 6: разрешение PTT (PTT_IS_AVAILABLE), NO в цепи запроса
 
 // Версия API для файлов веб-страницы: страница сверяет её со своей и предупреждает о расхождении
-const int WWW_API_VERSION = 13;
+const int WWW_API_VERSION = 14;
 
 TciSettings tciSettings;
 bool tciAvailable = false;
 
 // Переключатель БМЗ: отдельный контур привода ID 3, положения через 180°.
-// Абсолютный счёт цели ведётся в RAM и привязывается герконным поиском к положению 1.
 const uint8_t SERVO_ID_SWITCH = 3;
 const int SWITCH_STEPS_PER_POS = 2048;    // одно положение БМЗ = 180° = пол-оборота привода
 const int SWITCH_DIRECTION = -1;          // +1 - номер положения растёт с ростом счёта, -1 - наоборот
-const int SWITCH_TOLERANCE = 20;          // шагов: допуск, при котором переключатель считается вставшим
-const uint16_t SWITCH_SERVO_SPEED = 1500;      // обычные перемещения ID 3, шагов/с
-const uint16_t SWITCH_HOME_SERVO_SPEED = 1000; // поиск границ зоны и возврат в середину, шагов/с
-const uint32_t SWITCH_TIMEOUT_BASE_MS = 3000;
+const int SWITCH_TOLERANCE = 20;          // шагов: допуск положения серво 0°
+const uint16_t SWITCH_SERVO_SPEED = 0;    // 0 - максимальная скорость STS
+const uint32_t SWITCH_MOVE_TIMEOUT_MS = 10000;
 const uint32_t SWITCH_CHECK_MS = 50;
-const uint32_t SWITCH_MAX_SAMPLE_GAP_MS = 500;
 const int SWITCH_STABLE_READS = 3;
-const int SWITCH_MAX_CORRECTIONS = 2; // максимум повторов для обычных движений, не сканирования
 const int SWITCH_QUEUE_CAPACITY = 16;
-const int SWITCH_GOAL_REBASE_AT = 24000;
 const int PTT_RELEASE_MS = 30;   // пауза между снятием разрешения PTT и поворотом переключателя БМЗ
 
 // Геркон положения 1: открытый коллектор на GND, INPUT_PULLUP.
@@ -93,11 +88,8 @@ const int PTT_RELEASE_MS = 30;   // пауза между снятием раз�
 const int SWITCH_HOME_PIN = 44;              // геркон положения 1
 const int SWITCH_HOME_ACTIVE_LEVEL = LOW;    // замыкание на GND (открытый коллектор)
 const uint32_t SWITCH_HOME_DEBOUNCE_MS = 50; // подавление дребезга датчика
-const int SWITCH_HOME_STEP = 64;             // мелкий шаг для фиксации обеих границ геркона
-const int SWITCH_HOME_MAX_ZONE_WIDTH = 1024; // максимальная допустимая ширина зоны для центра
-const int SWITCH_HOME_ACTIVE_START_LIMIT = SWITCH_STEPS_PER_POS / 2; // около 90° от старта в каждую сторону
-const int SWITCH_HOME_SEARCH_LIMIT = 5 * SWITCH_STEPS_PER_POS;
-const uint32_t SWITCH_HOME_TIMEOUT_MS = 180000; // запас на полный медленный проход обеих сторон
+const int SWITCH_HOME_STEP = SWITCH_STEPS_PER_POS; // шаг поиска 180°
+const int SWITCH_HOME_SEARCH_LIMIT = 5 * 4096; // пять полных оборотов серво
 #endif
 
 // Входы от усилителя, активный уровень INPUT_ACTIVE_LEVEL (замыкание на GND или выход оптрона)
@@ -162,8 +154,6 @@ struct StoredPoint {
 const int MAX_POINTS = 256;
 const char *PREFS_NAMESPACE = "tubeamp";
 const char *PREFS_KEY_POINTS = "pts";
-// В NVS сохраняется только последняя подтверждённая логическая позиция БМЗ.
-const char *PREFS_KEY_SW_POS = "sw_pos";
 
 // Протокол Feetech SCS/STS
 const uint8_t STS_INST_PING = 0x01;
@@ -220,15 +210,8 @@ bool relayPttAvailable = false;  // реле 6: разрешение PTT для 
 bool lfBoost = false;            // реле 4: подстёжка НЧ для текущей ячейки
 bool lfSwitching = false;        // переключение подстёжки, PTT снят на время
 bool protectionLatched = false;  // защита сработала, PTT запрещён до сброса с веб-страницы
-enum SwitchOperation { SWITCH_OP_IDLE, SWITCH_OP_MOVE, SWITCH_OP_HOME_BASELINE,
-                       SWITCH_OP_ZERO_BASELINE, SWITCH_OP_HOME_SEARCH,
-                       SWITCH_OP_HOME_SETTLE, SWITCH_OP_HOME_FINALIZE, SWITCH_OP_HOME_RETURN, SWITCH_OP_ZERO,
-                       SWITCH_OP_REBASE };
-enum SwitchHomePhase { SWITCH_HOME_NONE, SWITCH_HOME_FORWARD, SWITCH_HOME_REVERSE };
-enum SwitchHomeEdgeStage { SWITCH_EDGE_SEEK_INACTIVE, SWITCH_EDGE_SEEK_ACTIVE,
-                           SWITCH_EDGE_SEEK_EXIT };
-enum SwitchMovePurpose { SWITCH_PURPOSE_POSITION, SWITCH_PURPOSE_HOME_APPROACH,
-                         SWITCH_PURPOSE_ZERO, SWITCH_PURPOSE_HOME_SETTLE };
+enum SwitchOperation { SWITCH_OP_IDLE, SWITCH_OP_HOME_ALIGN, SWITCH_OP_HOME_SCAN,
+                       SWITCH_OP_HOME_CHECK, SWITCH_OP_MOVE, SWITCH_OP_ZERO };
 enum SwitchCommandType { SWITCH_CMD_POSITION, SWITCH_CMD_NEXT, SWITCH_CMD_PREVIOUS,
                          SWITCH_CMD_HOME, SWITCH_CMD_ZERO };
 struct SwitchCommand {
@@ -238,51 +221,32 @@ struct SwitchCommand {
 SwitchCommand switchQueue[SWITCH_QUEUE_CAPACITY];
 int switchQueueCount = 0;
 SwitchOperation switchOperation = SWITCH_OP_IDLE;
-SwitchHomePhase switchHomePhase = SWITCH_HOME_NONE;
-SwitchHomeEdgeStage switchHomeEdgeStage = SWITCH_EDGE_SEEK_ACTIVE;
-SwitchMovePurpose switchMovePurpose = SWITCH_PURPOSE_POSITION;
-bool switchMoving = false;   // compatibility/state output: any commanded motion
+bool switchMoving = false;
 bool switchFailed = false;
 bool switchHomeKnown = false;
-bool switchCorrecting = false;
 bool switchHomePending = false;
-bool switchHomeUseKnownPosition = false;
 bool switchHomeSearching = false;
-bool switchHomeSettling = false;
+bool switchHomeChecking = false;
 bool switchHomeFailed = false;
 bool switchHomeActive = false;
+bool switchHomeSampleKnown = false;
 bool switchHomeRaw = false;
-bool switchHomeStartedInZone = false;
-int switchHomeSensorTransition = -1;
-int switchHomeTransitionAngle = -1;
-int switchHomeTransitionCount = 0;
-int switchHomeTransitionMoving = -1;
 bool switchShutdownReturnPending = false;
 bool switchForceInvalidationPending = false;
 bool ampStartPending = false;
-int switchTarget = 0;                // expected encoder angle 0..4095
-int switchTargetPosition = 0;        // logical target, 0 for service/home motion
-int switchGoal = 0;                  // signed absolute goal in current servo counter origin
-int switchStepCount = 0;             // tracked signed position in current counter origin
+int switchTarget = 0;
+int switchTargetPosition = 0;
+int switchGoal = 0;
+int switchStepCount = 0;
 int switchLastPosition = -1;
-int switchHomeOrigin = 0;
 int switchHomeSearchedSteps = 0;
-int switchHomeEntryCount = 0;
-int switchHomeExitCount = 0;
-int switchHomeCenterCount = 0;
-int switchHomeCenterAngle = 0;
-int switchHomeScanMoveCount = 0;
-int switchHomeDirection = 1;
-int switchCorrectionCount = 0;
-uint32_t switchTimeoutMs = 0;
+int switchMoveRemainingSegments = 0;
+int switchMoveDirection = 0;
+uint32_t switchHomeCheckSince = 0;
 uint32_t switchOperationStart = 0;
-uint32_t switchLastCommandAt = 0;
 uint32_t lastSwitchCheck = 0;
-uint32_t switchHomeStart = 0;
 uint32_t switchHomeSince = 0;
-uint32_t switchLastSampleAt = 0;
 int switchStableCount = 0;
-int switchStartAngle = 0;
 bool switchLinkKnown = false;
 const char *switchErrorText = "";
 
@@ -701,9 +665,9 @@ const char *pttBlockReason() {
   if (servoSwitchPos < 0)
     return "нет связи с приводом переключателя БМЗ";
   if (switchHomeFailed)
-    return "поиск положения 1 по геркону завершился ошибкой";
-  if (switchHomePending || switchHomeSearching || switchHomeSettling)
-    return "поиск положения 1 по геркону";
+    return "поиск геркона БМЗ завершился ошибкой";
+  if (switchHomePending || switchHomeSearching || switchHomeChecking)
+    return "поиск геркона в угле серво 0°";
   if (switchMoving)
     return "движение переключателя БМЗ";
   if (switchQueueCount > 0)
@@ -912,7 +876,7 @@ void ampPowerOn() {
   switchForceInvalidationPending = false;
   ampStartPending = true;
   appLogPrintf("amp: power-on requested; confirming switch position 1 first");
-  requestSwitchHome(true);
+  requestSwitchHome();
   updatePtt();
 }
 
@@ -1055,7 +1019,7 @@ void pollServos() {
     switchErrorText = "";
     appLogPrintf("switch: servo ID 3 communication restored, angle=%d", servoSwitchPos);
     autoSwitchRecoveryPending = controlMode == ControlMode::Automatic;
-    requestSwitchHome(false);
+    requestSwitchHome();
   }
   updatePtt();  // связь с приводами влияет на разрешение PTT
 }
@@ -1089,11 +1053,11 @@ void sendState() {
           ",\"swFailed\":" + jsonBool(switchFailed) +
 #if SWITCH_HOME_ENABLED
           ",\"swHome\":" + jsonBool(switchHomeActive) + ",\"swHomeSearch\":" + jsonBool(switchHomeSearching) +
-          ",\"swHomeSettling\":" + jsonBool(switchHomeSettling) +
+          ",\"swHomeChecking\":" + jsonBool(switchHomeChecking) +
+          ",\"swHomeSampleKnown\":" + jsonBool(switchHomeSampleKnown) +
           ",\"swHomeSteps\":" + String(switchHomeSearchedSteps) +
           ",\"swHomeFailed\":" + jsonBool(switchHomeFailed) +
 #endif
-          ",\"swCorrecting\":" + jsonBool(switchCorrecting) +
           ",\"capMoving\":" + jsonBool(capRetune.moving) + ",\"capFailed\":" + jsonBool(capRetune.failed) +
           ",\"varioMoving\":" + jsonBool(varioRetune.moving) + ",\"varioFailed\":" + jsonBool(varioRetune.failed) +
           ",\"api\":" + String(WWW_API_VERSION) + ",\"logsEnabled\":" + jsonBool(appLogEnabled()) +
@@ -1603,7 +1567,7 @@ void handleSwitchZero() {
     sendError(429, "очередь команд БМЗ заполнена");
     return;
   }
-  appLogPrintf("switch: service request queued: shaft to 0 degrees");
+  appLogPrintf("switch: service request queued: move in one direction to next 0 degrees");
   sendState();
 }
 
@@ -1649,7 +1613,7 @@ void handleSwitchHome() {
     sendError(429, "очередь команд БМЗ заполнена");
     return;
   }
-  appLogPrintf("switch: service request queued: find position 1 by reed sensor");
+  appLogPrintf("switch: service request queued: one-way reed search");
   sendState();
 }
 
@@ -1774,7 +1738,8 @@ void setup() {
   protectionInput.raw = protectionInput.active = digitalRead(protectionInput.pin) == INPUT_ACTIVE_LEVEL;
 #if SWITCH_HOME_ENABLED
   pinMode(SWITCH_HOME_PIN, INPUT_PULLUP);
-  switchHomeRaw = digitalRead(SWITCH_HOME_PIN) == SWITCH_HOME_ACTIVE_LEVEL;
+  switchHomeRaw = false;
+  switchHomeActive = false;
   switchHomeSince = millis();
 #endif
 
@@ -1783,7 +1748,7 @@ void setup() {
   appLogPrintf("boot: API %d, reset reason %d", WWW_API_VERSION, static_cast<int>(esp_reset_reason()));
   buildPoints();
   loadSavedPoints();
-  loadSwitchStateFromNvs();
+  initializeSwitchControl();
   loadTciSettings();
   controlMode = prefs.getBool("auto", false) ? ControlMode::Automatic : ControlMode::Manual;
   appLogPrintf("control: %s", controlMode == ControlMode::Automatic ? "auto" : "manual");

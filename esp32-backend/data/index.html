@@ -118,14 +118,14 @@
     <div class="actions"><button id="scan">Найти приводы</button></div>
     <div class="actions">Сменить ID: с <input type="number" id="idfrom" min="0" max="253" value="1">
       на <input type="number" id="idto" min="0" max="253" value="2"> <button id="setid">Сменить</button></div>
-    <div class="hint" style="margin-top:16px">Переключатель БМЗ (ID 3). Первичная установка: вручную поставьте БМЗ в положение 1,
-      проверьте подключение геркона и нажмите «Найти положение 1 по геркону». Контроллер запишет вход и выход из зоны геркона,
-      вычислит её середину и вернёт вал туда. Сырые и подтверждённые переходы с углом и счётчиком пишутся в журнал.</div>
+    <div class="hint" style="margin-top:16px">Переключатель БМЗ (ID 3). При запуске контроллер проверяет угол серво и геркон.
+      Если серво не на 0° или геркон не активен, поиск идёт в одном направлении: сначала до 0°, затем шагами по 180°,
+      проверяя геркон только при остановке на 0°. Предел поиска — 5 полных оборотов. Положение БМЗ в памяти не сохраняется.</div>
     <div class="hint">Сейчас вал: <b id="swpos">-</b> · <span id="swhomestatus">Геркон: неизвестно</span></div>
     <div class="hint" id="switchstate"></div>
     <div class="actions" id="swcalib">
-      <button id="swzero">Привести привод в положение 0°</button>
-      <button id="swhome">Найти положение 1 по геркону</button>
+      <button id="swzero">Повернуть к следующему 0°</button>
+      <button id="swhome">Повторить поиск геркона</button>
       <button id="swprev">◀ предыдущее</button>
       <button id="swnext">следующее ▶</button>
     </div>
