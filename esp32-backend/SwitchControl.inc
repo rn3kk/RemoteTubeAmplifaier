@@ -8,13 +8,6 @@ int shortestDelta(int from, int to) {
   return delta > 2048 ? delta - 4096 : delta;
 }
 
-int shortestDelta5(int from, int to) {
-  int delta = (to - from + SWITCH_POSITIONS) % SWITCH_POSITIONS;
-  if (delta > SWITCH_POSITIONS / 2)
-    delta -= SWITCH_POSITIONS;
-  return delta;
-}
-
 bool switchAngleNearHome(int angle) {
   return angle >= 0 && abs(shortestDelta(angle, 0)) <= SWITCH_TOLERANCE;
 }
