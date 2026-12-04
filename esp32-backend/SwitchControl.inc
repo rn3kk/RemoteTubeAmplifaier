@@ -161,17 +161,7 @@ bool resetSwitchCounterAtCurrentAngle() {
 void handleSwitchLinkLost();
 
 void beginSwitchMotion(int delta, SwitchOperation operation, int targetPosition) {
-  if (delta == 0) {
-    switchOperation = operation;
-    switchTarget = wrapSteps(switchGoal);
-    switchTargetPosition = targetPosition;
-    switchStableCount = 0;
-    switchOperationStart = millis();
-    switchMoving = true;
-    return;
-  }
   switchGoal += delta;
-  switchTarget = wrapSteps(switchGoal);
   switchTargetPosition = targetPosition;
   switchOperation = operation;
   switchStableCount = 0;
@@ -179,7 +169,7 @@ void beginSwitchMotion(int delta, SwitchOperation operation, int targetPosition)
   switchMoving = true;
   setServoPositionAtSpeed(SERVO_ID_SWITCH, switchGoal, SWITCH_SERVO_SPEED);
   appLogPrintf("switch: step goal=%d angle=%d delta=%d speed=max", switchGoal,
-               switchTarget, delta);
+               wrapSteps(switchGoal), delta);
 }
 
 void beginSwitchHomeCheck() {
@@ -556,7 +546,7 @@ void updateSwitch() {
     switchStableCount = 0;
     return;
   }
-  const bool angleReached = abs(shortestDelta(angle, switchTarget)) <= SWITCH_TOLERANCE;
+  const bool angleReached = abs(shortestDelta(angle, wrapSteps(switchGoal))) <= SWITCH_TOLERANCE;
   const bool countReached = abs(switchStepCount - switchGoal) <= SWITCH_TOLERANCE;
   if (angleReached && countReached) {
     switchStableCount++;

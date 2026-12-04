@@ -234,7 +234,6 @@ bool switchHomeRaw = false;
 bool switchShutdownReturnPending = false;
 bool switchForceInvalidationPending = false;
 bool ampStartPending = false;
-int switchTarget = 0;
 int switchTargetPosition = 0;
 int switchGoal = 0;
 int switchStepCount = 0;
