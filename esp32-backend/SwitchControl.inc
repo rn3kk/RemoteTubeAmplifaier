@@ -339,10 +339,6 @@ void finishSwitchMove() {
   switchFailed = false;
   switchHomeFailed = false;
   switchErrorText = "";
-  if (currentSwitch == 1 && switchAngleNearHome(servoSwitchPos) && !switchHomeActive) {
-    failSwitchOperation("положение 1 достигнуто, но геркон не активен", true);
-    return;
-  }
   if (switchForceInvalidationPending) {
     switchForceInvalidationPending = false;
     markSwitchUnknown();
@@ -424,10 +420,20 @@ void startQueuedSwitchCommand(const SwitchCommand &command) {
 void startPendingSwitchWork() {
   if (switchOperation != SWITCH_OP_IDLE || servoSwitchPos < 0)
     return;
-  if (switchHomePending || switchShutdownReturnPending) {
+  if (switchHomePending) {
     if (controlMode == ControlMode::Automatic && transceiverTransmitting())
       return;
     startSwitchHome();
+    return;
+  }
+  if (switchShutdownReturnPending) {
+    switchShutdownReturnPending = false;
+    if (switchHomeKnown) {
+      appLogPrintf("switch: shutdown return to position 1 by tracked steps");
+      startSwitchPositionMove(1);
+    } else {
+      appLogPrintf("switch: shutdown return skipped; BMZ position is unknown");
+    }
     return;
   }
   if (switchQueueCount == 0)

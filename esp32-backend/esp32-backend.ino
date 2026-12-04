@@ -893,8 +893,9 @@ void ampPowerOff(bool force) {
   setRelay(RELAY_LF_BOOST_PIN, false);
   if (!force) {
     cancelSwitchQueue("выключение усилителя имеет приоритет");
+    switchHomePending = false;
     switchShutdownReturnPending = true;
-    appLogPrintf("amp: cooling, returning switch to position 1 in background");
+    appLogPrintf("amp: cooling, returning switch to position 1 by tracked steps");
     return;
   }
   cancelSwitchQueue("немедленное выключение");
