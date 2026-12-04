@@ -65,7 +65,7 @@ const int RELAY_3000V_TO_TUBE_PIN = 42;  // реле 5: подача анодн�
 const int RELAY_PTT_AVAILABLE_PIN = 15;  // реле 6: разрешение PTT (PTT_IS_AVAILABLE), NO в цепи запроса
 
 // Версия API для файлов веб-страницы: страница сверяет её со своей и предупреждает о расхождении
-const int WWW_API_VERSION = 12;
+const int WWW_API_VERSION = 13;
 
 TciSettings tciSettings;
 bool tciAvailable = false;
@@ -77,7 +77,7 @@ const int SWITCH_STEPS_PER_POS = 2048;    // одно положение БМЗ 
 const int SWITCH_DIRECTION = -1;          // +1 - номер положения растёт с ростом счёта, -1 - наоборот
 const int SWITCH_TOLERANCE = 20;          // шагов: допуск, при котором переключатель считается вставшим
 const uint16_t SWITCH_SERVO_SPEED = 1500;      // обычные перемещения ID 3, шагов/с
-const uint16_t SWITCH_HOME_SERVO_SPEED = 1000; // поиск и доводка по геркону, шагов/с
+const uint16_t SWITCH_HOME_SERVO_SPEED = 1000; // поиск границ зоны и возврат в середину, шагов/с
 const uint32_t SWITCH_TIMEOUT_BASE_MS = 3000;
 const uint32_t SWITCH_CHECK_MS = 50;
 const uint32_t SWITCH_MAX_SAMPLE_GAP_MS = 500;
@@ -90,10 +90,12 @@ const int PTT_RELEASE_MS = 30;   // пауза между снятием раз�
 // Геркон положения 1: открытый коллектор на GND, INPUT_PULLUP.
 #define SWITCH_HOME_ENABLED 1
 #if SWITCH_HOME_ENABLED
-const int SWITCH_HOME_PIN = 44;              // фотодатчик положения 1
+const int SWITCH_HOME_PIN = 44;              // геркон положения 1
 const int SWITCH_HOME_ACTIVE_LEVEL = LOW;    // замыкание на GND (открытый коллектор)
 const uint32_t SWITCH_HOME_DEBOUNCE_MS = 50; // подавление дребезга датчика
-const int SWITCH_HOME_STEP = 256;            // шаг поиска, шагов за шаг (< 2048 - счёт не неоднозначен)
+const int SWITCH_HOME_STEP = 64;             // мелкий шаг для фиксации обеих границ геркона
+const int SWITCH_HOME_MAX_ZONE_WIDTH = 1024; // максимальная допустимая ширина зоны для центра
+const int SWITCH_HOME_ACTIVE_START_LIMIT = SWITCH_STEPS_PER_POS / 2; // около 90° от старта в каждую сторону
 const int SWITCH_HOME_SEARCH_LIMIT = 5 * SWITCH_STEPS_PER_POS;
 const uint32_t SWITCH_HOME_TIMEOUT_MS = 60000;
 #endif
@@ -219,10 +221,12 @@ bool lfBoost = false;            // реле 4: подстёжка НЧ для �
 bool lfSwitching = false;        // переключение подстёжки, PTT снят на время
 bool protectionLatched = false;  // защита сработала, PTT запрещён до сброса с веб-страницы
 enum SwitchOperation { SWITCH_OP_IDLE, SWITCH_OP_MOVE, SWITCH_OP_HOME_BASELINE,
-                       SWITCH_OP_ZERO_BASELINE, SWITCH_OP_HOME_SEARCH, SWITCH_OP_HOME_STOP,
-                       SWITCH_OP_HOME_SETTLE, SWITCH_OP_HOME_FINALIZE, SWITCH_OP_ZERO,
+                       SWITCH_OP_ZERO_BASELINE, SWITCH_OP_HOME_SEARCH,
+                       SWITCH_OP_HOME_SETTLE, SWITCH_OP_HOME_FINALIZE, SWITCH_OP_HOME_RETURN, SWITCH_OP_ZERO,
                        SWITCH_OP_REBASE };
 enum SwitchHomePhase { SWITCH_HOME_NONE, SWITCH_HOME_FORWARD, SWITCH_HOME_REVERSE };
+enum SwitchHomeEdgeStage { SWITCH_EDGE_SEEK_INACTIVE, SWITCH_EDGE_SEEK_ACTIVE,
+                           SWITCH_EDGE_SEEK_EXIT };
 enum SwitchMovePurpose { SWITCH_PURPOSE_POSITION, SWITCH_PURPOSE_HOME_APPROACH,
                          SWITCH_PURPOSE_ZERO, SWITCH_PURPOSE_HOME_SETTLE };
 enum SwitchCommandType { SWITCH_CMD_POSITION, SWITCH_CMD_NEXT, SWITCH_CMD_PREVIOUS,
@@ -235,6 +239,7 @@ SwitchCommand switchQueue[SWITCH_QUEUE_CAPACITY];
 int switchQueueCount = 0;
 SwitchOperation switchOperation = SWITCH_OP_IDLE;
 SwitchHomePhase switchHomePhase = SWITCH_HOME_NONE;
+SwitchHomeEdgeStage switchHomeEdgeStage = SWITCH_EDGE_SEEK_ACTIVE;
 SwitchMovePurpose switchMovePurpose = SWITCH_PURPOSE_POSITION;
 bool switchMoving = false;   // compatibility/state output: any commanded motion
 bool switchFailed = false;
@@ -247,7 +252,11 @@ bool switchHomeSettling = false;
 bool switchHomeFailed = false;
 bool switchHomeActive = false;
 bool switchHomeRaw = false;
-bool switchHomeSensorHit = false;
+bool switchHomeStartedInZone = false;
+int switchHomeSensorTransition = -1;
+int switchHomeTransitionAngle = -1;
+int switchHomeTransitionCount = 0;
+int switchHomeTransitionMoving = -1;
 bool switchShutdownReturnPending = false;
 bool switchForceInvalidationPending = false;
 bool ampStartPending = false;
@@ -258,6 +267,11 @@ int switchStepCount = 0;             // tracked signed position in current count
 int switchLastPosition = -1;
 int switchHomeOrigin = 0;
 int switchHomeSearchedSteps = 0;
+int switchHomeEntryCount = 0;
+int switchHomeExitCount = 0;
+int switchHomeCenterCount = 0;
+int switchHomeCenterAngle = 0;
+int switchHomeScanMoveCount = 0;
 int switchHomeDirection = 1;
 int switchCorrectionCount = 0;
 uint32_t switchTimeoutMs = 0;

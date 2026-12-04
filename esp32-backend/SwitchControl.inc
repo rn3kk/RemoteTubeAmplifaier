@@ -8,12 +8,12 @@ int shortestDelta(int from, int to) {
   return delta > 2048 ? delta - 4096 : delta;
 }
 
-bool switchAngleNearZero(int angle) {
-  return angle >= 0 && abs(shortestDelta(angle, 0)) <= SWITCH_TOLERANCE;
+bool switchAngleNearHome(int angle) {
+  return angle >= 0 && abs(shortestDelta(angle, switchHomeCenterAngle)) <= SWITCH_TOLERANCE;
 }
 
 int switchAngleForPos(int pos) {
-  return wrapSteps((pos - 1) * SWITCH_STEPS_PER_POS);
+  return wrapSteps(switchHomeCenterAngle + (pos - 1) * SWITCH_STEPS_PER_POS);
 }
 
 void saveSwitchConfirmed(int pos) {
@@ -59,9 +59,9 @@ uint32_t switchTravelMs(int steps, uint16_t speed) {
 bool switchOperationIsHome() {
   return switchHomeSearching || switchOperation == SWITCH_OP_HOME_BASELINE ||
          switchOperation == SWITCH_OP_HOME_SEARCH ||
-         switchOperation == SWITCH_OP_HOME_STOP ||
          switchOperation == SWITCH_OP_HOME_SETTLE ||
-         switchOperation == SWITCH_OP_HOME_FINALIZE;
+         switchOperation == SWITCH_OP_HOME_FINALIZE ||
+         switchOperation == SWITCH_OP_HOME_RETURN;
 }
 
 uint16_t switchOperationSpeed() {
@@ -124,14 +124,30 @@ SwitchCommand popSwitchCommand() {
 
 void updateSwitchSensor() {
 #if SWITCH_HOME_ENABLED
-  const bool raw = digitalRead(SWITCH_HOME_PIN) == SWITCH_HOME_ACTIVE_LEVEL;
+  const int pinLevel = digitalRead(SWITCH_HOME_PIN);
+  const bool raw = pinLevel == SWITCH_HOME_ACTIVE_LEVEL;
   if (raw != switchHomeRaw) {
     switchHomeRaw = raw;
     switchHomeSince = millis();
+    const int angle = readSwitchPos();
+    const int moving = stsReadByte(SERVO_ID_SWITCH, STS_REG_MOVING);
+    appLogPrintf("switch home raw edge pin=%d interpreted=%s angle=%d count=%d goal=%d moving=%d",
+                 pinLevel, raw ? "active" : "inactive", angle, switchStepCount,
+                 switchGoal, moving);
   }
   if (raw != switchHomeActive && millis() - switchHomeSince >= SWITCH_HOME_DEBOUNCE_MS) {
     switchHomeActive = raw;
-    appLogPrintf("switch home sensor -> %s", switchHomeActive ? "active" : "inactive");
+    switchHomeSensorTransition = switchHomeActive ? 1 : 0;
+    const int angle = readSwitchPos();
+    const int moving = stsReadByte(SERVO_ID_SWITCH, STS_REG_MOVING);
+    switchHomeTransitionAngle = angle;
+    switchHomeTransitionCount = switchLastPosition >= 0 && angle >= 0
+                                    ? switchStepCount + shortestDelta(switchLastPosition, angle)
+                                    : switchStepCount;
+    switchHomeTransitionMoving = moving;
+    appLogPrintf("switch home stable edge -> %s angle=%d count=%d goal=%d moving=%d",
+                 switchHomeActive ? "active" : "inactive", angle,
+                 switchHomeTransitionCount, switchGoal, moving);
   }
 #endif
 }
@@ -183,14 +199,23 @@ void beginSwitchMotion(int goal, int targetAngle, int targetPosition,
   const uint16_t speed = switchOperationSpeed();
   switchTimeoutMs = switchTravelMs(steps, speed) * 2 + 2000;
   switchLastSampleAt = switchOperationStart;
-  if (operation == SWITCH_OP_HOME_SETTLE || operation == SWITCH_OP_HOME_FINALIZE)
+  if (operation == SWITCH_OP_HOME_SETTLE || operation == SWITCH_OP_HOME_FINALIZE ||
+      operation == SWITCH_OP_HOME_RETURN)
     switchHomeSettling = true;
   updatePtt();
   if (pttWasOn)
     delay(PTT_RELEASE_MS);
   setServoPositionAtSpeed(SERVO_ID_SWITCH, goal, speed);
-  appLogPrintf("switch: move goal=%d angle=%d logical=%d speed=%u", goal, switchTarget,
-               targetPosition, speed);
+  if (operation == SWITCH_OP_HOME_SEARCH) {
+    switchHomeScanMoveCount++;
+    if (switchHomeScanMoveCount == 1 || switchHomeScanMoveCount % 16 == 0)
+      appLogPrintf("switch: scan progress move=%d goal=%d measured=%d count=%d reed=%s",
+                   switchHomeScanMoveCount, goal, servoSwitchPos, switchStepCount,
+                   switchHomeActive ? "active" : "inactive");
+  } else {
+    appLogPrintf("switch: move goal=%d angle=%d logical=%d speed=%u", goal, switchTarget,
+                 targetPosition, speed);
+  }
 }
 
 bool resetSwitchCounterAtCurrentAngle(bool forHome) {
@@ -284,16 +309,18 @@ void startSwitchHome(bool useKnownPosition) {
   switchErrorText = "";
   switchHomeSearching = true;
   switchHomeSettling = false;
-  switchHomeSensorHit = false;
   switchHomeStart = millis();
   switchHomePhase = SWITCH_HOME_NONE;
+  switchHomeSensorTransition = -1;
+  switchHomeScanMoveCount = 0;
   updatePtt();
 
   if (useKnownPosition && switchHomeKnown && currentSwitch > 1 && !switchHomeActive) {
     appLogPrintf("switch: return to position 1 using tracked position");
     const int delta = shortestDelta5(currentSwitch, 1);
     const int goal = switchGoal + delta * SWITCH_STEPS_PER_POS * SWITCH_DIRECTION;
-    beginSwitchMotion(goal, 0, 1, SWITCH_PURPOSE_HOME_APPROACH, SWITCH_OP_MOVE);
+    beginSwitchMotion(goal, switchHomeCenterAngle, 1, SWITCH_PURPOSE_HOME_APPROACH,
+                      SWITCH_OP_MOVE);
     return;
   }
 
@@ -316,35 +343,79 @@ void requestSwitchHome(bool useKnownPosition) {
   updatePtt();
 }
 
-void startHomeSettle() {
-  const int angle = switchLastPosition;
-  if (angle < 0) {
-    failSwitchOperation("нет показания угла для доводки", true);
-    return;
-  }
-  const int goal = switchStepCount + shortestDelta(angle, 0);
-  beginSwitchMotion(goal, 0, 1, SWITCH_PURPOSE_HOME_SETTLE, SWITCH_OP_HOME_SETTLE);
-  appLogPrintf("switch: home sensor confirmed, settling shaft to 0 degrees");
+void startHomeCenterReturn() {
+  switchHomeCenterAngle = wrapSteps(switchHomeCenterCount);
+  beginSwitchMotion(switchHomeCenterCount, switchHomeCenterAngle, 1,
+                    SWITCH_PURPOSE_HOME_SETTLE, SWITCH_OP_HOME_RETURN);
+  appLogPrintf("switch: reed zone edges entry=%d exit=%d width=%d center=%d angle=%d; returning to center",
+               switchHomeEntryCount, switchHomeExitCount,
+               abs(switchHomeExitCount - switchHomeEntryCount),
+               switchHomeCenterCount, switchHomeCenterAngle);
 }
 
 void startNextHomeSearchStep() {
-  if (switchHomePhase == SWITCH_HOME_FORWARD &&
-      switchGoal >= switchHomeOrigin + SWITCH_HOME_SEARCH_LIMIT)
-    switchHomePhase = SWITCH_HOME_REVERSE;
+  const int searchLimit = switchHomeStartedInZone
+                              ? SWITCH_HOME_ACTIVE_START_LIMIT
+                              : SWITCH_HOME_SEARCH_LIMIT;
+  const int forwardLimit = switchHomeOrigin + searchLimit;
+  const int reverseLimit = switchHomeOrigin - searchLimit;
+  if (switchHomePhase == SWITCH_HOME_FORWARD && switchGoal >= forwardLimit) {
+    if (switchHomeStartedInZone) {
+      if (switchHomeEdgeStage == SWITCH_EDGE_SEEK_INACTIVE) {
+        failSwitchOperation("геркон не вышел из активной зоны за 90° прямого поиска", true);
+        return;
+      }
+      switchHomePhase = SWITCH_HOME_REVERSE;
+      appLogPrintf("switch: active at start; reversing to find the other zone edge");
+    } else if (switchHomeEdgeStage == SWITCH_EDGE_SEEK_EXIT) {
+      if (switchGoal >= forwardLimit + SWITCH_HOME_MAX_ZONE_WIDTH) {
+        failSwitchOperation("не удалось выйти из зоны геркона в прямом поиске", true);
+        return;
+      }
+    } else {
+      switchHomePhase = SWITCH_HOME_REVERSE;
+    }
+  }
+  if (switchHomePhase == SWITCH_HOME_REVERSE && switchGoal <= reverseLimit) {
+    if (switchHomeStartedInZone) {
+      failSwitchOperation("не удалось найти обе границы зоны геркона за 90° в каждую сторону", true);
+      return;
+    }
+    if (switchHomeEdgeStage == SWITCH_EDGE_SEEK_EXIT ||
+        switchHomeEdgeStage == SWITCH_EDGE_SEEK_INACTIVE) {
+      if (switchGoal <= reverseLimit - SWITCH_HOME_MAX_ZONE_WIDTH) {
+        failSwitchOperation("не удалось выйти из зоны геркона в обратном поиске", true);
+        return;
+      }
+    } else {
+      failSwitchOperation("геркон не найден в пределах ±10240 шагов", true);
+      return;
+    }
+  }
 
   int nextGoal = switchGoal;
   if (switchHomePhase == SWITCH_HOME_FORWARD) {
     nextGoal += SWITCH_HOME_STEP;
-    const int limit = switchHomeOrigin + SWITCH_HOME_SEARCH_LIMIT;
+    const int limit = !switchHomeStartedInZone &&
+                              (switchHomeEdgeStage == SWITCH_EDGE_SEEK_EXIT ||
+                               switchHomeEdgeStage == SWITCH_EDGE_SEEK_INACTIVE)
+                          ? forwardLimit + SWITCH_HOME_MAX_ZONE_WIDTH
+                          : forwardLimit;
     if (nextGoal > limit)
       nextGoal = limit;
   } else {
-    const int limit = switchHomeOrigin - SWITCH_HOME_SEARCH_LIMIT;
-    if (switchGoal <= limit) {
+    if (switchGoal <= reverseLimit && !switchHomeStartedInZone &&
+        switchHomeEdgeStage != SWITCH_EDGE_SEEK_EXIT &&
+        switchHomeEdgeStage != SWITCH_EDGE_SEEK_INACTIVE) {
       failSwitchOperation("геркон не найден в пределах ±10240 шагов", true);
       return;
     }
     nextGoal -= SWITCH_HOME_STEP;
+    const int limit = !switchHomeStartedInZone &&
+                              (switchHomeEdgeStage == SWITCH_EDGE_SEEK_EXIT ||
+                               switchHomeEdgeStage == SWITCH_EDGE_SEEK_INACTIVE)
+                          ? reverseLimit - SWITCH_HOME_MAX_ZONE_WIDTH
+                          : reverseLimit;
     if (nextGoal < limit)
       nextGoal = limit;
   }
@@ -384,9 +455,9 @@ bool requestSwitchZeroFromPanel() {
 }
 
 void declareSwitchHome() {
-  if (!switchHomeActive || !switchAngleNearZero(switchLastPosition) ||
+  if (!switchHomeActive || !switchAngleNearHome(switchLastPosition) ||
       stsReadByte(SERVO_ID_SWITCH, STS_REG_MOVING) != 0) {
-    failSwitchOperation("геркон или угол изменился до фиксации положения 1", true);
+    failSwitchOperation("геркон или середина его зоны не подтверждены", true);
     return;
   }
   stsWriteByte(SERVO_ID_SWITCH, STS_REG_LOCK, 1);
@@ -394,15 +465,15 @@ void declareSwitchHome() {
   stsWriteByte(SERVO_ID_SWITCH, STS_REG_MODE, STS_MODE_POSITION);
   delay(5);
   const int angle = readSwitchPos();
-  if (!switchAngleNearZero(angle)) {
-    failSwitchOperation("после сброса счёта серво не осталось на угле 0°", true);
+  if (!switchAngleNearHome(angle) || stsReadByte(SERVO_ID_SWITCH, STS_REG_MOVING) != 0) {
+    failSwitchOperation("после фиксации середины зоны изменился угол серво", true);
     return;
   }
 
-  switchStepCount = 0;
-  switchGoal = 0;
-  switchLastPosition = 0;
-  switchTarget = 0;
+  switchStepCount = angle;
+  switchGoal = angle;
+  switchLastPosition = angle;
+  switchTarget = switchHomeCenterAngle;
   switchTargetPosition = 1;
   switchHomeSettling = true;
   switchHomeSearching = true;
@@ -417,8 +488,9 @@ void declareSwitchHome() {
   switchLastSampleAt = switchOperationStart;
   switchMoving = true;
   switchStableCount = 0;
-  setServoPositionAtSpeed(SERVO_ID_SWITCH, 0, SWITCH_HOME_SERVO_SPEED);
-  appLogPrintf("switch: home reference reset; verifying final sensor and angle");
+  setServoPositionAtSpeed(SERVO_ID_SWITCH, angle, SWITCH_HOME_SERVO_SPEED);
+  appLogPrintf("switch: logical position 1 set at reed-zone center angle=%d; verifying sensor",
+               switchHomeCenterAngle);
 }
 
 void completeSwitchHome() {
@@ -431,9 +503,6 @@ void completeSwitchHome() {
   switchFailed = false;
   switchHomeKnown = true;
   currentSwitch = 1;
-  switchGoal = 0;
-  switchStepCount = 0;
-  switchLastPosition = 0;
   switchHomePending = false;
   switchShutdownReturnPending = false;
   switchCorrecting = false;
@@ -481,10 +550,13 @@ void finishSwitchMotion() {
   if (finishedOperation == SWITCH_OP_HOME_BASELINE) {
     switchHomeOrigin = switchStepCount;
     switchHomePhase = SWITCH_HOME_FORWARD;
-    if (switchHomeActive)
-      startHomeSettle();
-    else
-      startNextHomeSearchStep();
+    switchHomeStartedInZone = switchHomeActive;
+    switchHomeEdgeStage = switchHomeActive ? SWITCH_EDGE_SEEK_INACTIVE
+                                           : SWITCH_EDGE_SEEK_ACTIVE;
+    appLogPrintf("switch: search baseline count=%d angle=%d reed=%s",
+                 switchHomeOrigin, switchLastPosition,
+                 switchHomeActive ? "active" : "inactive");
+    startNextHomeSearchStep();
     return;
   }
   if (finishedOperation == SWITCH_OP_ZERO_BASELINE) {
@@ -492,33 +564,26 @@ void finishSwitchMotion() {
     beginSwitchMotion(switchStepCount + delta, 0, 0, SWITCH_PURPOSE_ZERO, SWITCH_OP_ZERO);
     return;
   }
-  if (finishedOperation == SWITCH_OP_HOME_STOP) {
-    startHomeSettle();
-    return;
-  }
   if (finishedOperation == SWITCH_OP_HOME_SEARCH) {
-    if (switchHomeSensorHit) {
-      startHomeSettle();
-      return;
-    }
     startNextHomeSearchStep();
     return;
   }
-  if (finishedOperation == SWITCH_OP_HOME_SETTLE) {
+  if (finishedOperation == SWITCH_OP_HOME_SETTLE ||
+      finishedOperation == SWITCH_OP_HOME_RETURN) {
     if (!switchHomeActive) {
-      failSwitchOperation("геркон не активен после доводки к 0°", true);
+      failSwitchOperation("геркон не активен после возврата к середине зоны", true);
       return;
     }
-    if (!switchAngleNearZero(switchLastPosition)) {
-      failSwitchOperation("вал не дошёл точно до угла 0°", true);
+    if (!switchAngleNearHome(switchLastPosition)) {
+      failSwitchOperation("вал не дошёл до середины зоны геркона", true);
       return;
     }
     declareSwitchHome();
     return;
   }
   if (finishedOperation == SWITCH_OP_HOME_FINALIZE) {
-    if (!switchHomeActive || !switchAngleNearZero(switchLastPosition)) {
-      failSwitchOperation("датчик или угол не подтверждён после фиксации home", true);
+    if (!switchHomeActive || !switchAngleNearHome(switchLastPosition)) {
+      failSwitchOperation("датчик или середина зоны не подтверждены после фиксации home", true);
       return;
     }
     completeSwitchHome();
@@ -537,7 +602,7 @@ void finishSwitchMotion() {
   }
   if (purpose == SWITCH_PURPOSE_HOME_APPROACH) {
     if (switchHomeActive) {
-      startHomeSettle();
+      declareSwitchHome();
       return;
     }
     markSwitchUnknown();
@@ -649,25 +714,10 @@ void handleSwitchLinkLost() {
   updatePtt();
 }
 
-void stopHomeSearchAtCurrentCount() {
-  switchHomeSensorHit = true;
-  switchGoal = switchStepCount;
-  switchOperation = SWITCH_OP_HOME_STOP;
-  switchMovePurpose = SWITCH_PURPOSE_HOME_SETTLE;
-  switchTarget = wrapSteps(switchStepCount);
-  switchOperationStart = millis();
-  switchLastCommandAt = switchOperationStart;
-  switchTimeoutMs = SWITCH_TIMEOUT_BASE_MS;
-  switchLastSampleAt = switchOperationStart;
-  switchStableCount = 0;
-  switchMoving = true;
-  setServoPositionAtSpeed(SERVO_ID_SWITCH, switchGoal, SWITCH_HOME_SERVO_SPEED);
-  appLogPrintf("switch: stopping scan after debounced sensor activation");
-}
-
 void updateSwitch() {
   updateSwitchSensor();
   if (switchOperation == SWITCH_OP_IDLE) {
+    switchHomeSensorTransition = -1;
     startPendingSwitchWork();
     return;
   }
@@ -710,10 +760,50 @@ void updateSwitch() {
     switchLastSampleAt = now;
   }
 
-  if (switchOperation == SWITCH_OP_HOME_SEARCH && switchHomeActive && !switchHomeSensorHit) {
-    stopHomeSearchAtCurrentCount();
-    return;
+  int sensorTransition = switchHomeSensorTransition;
+  switchHomeSensorTransition = -1;
+  if (switchOperation != SWITCH_OP_HOME_SEARCH)
+    sensorTransition = -1;
+
+  if (switchOperation == SWITCH_OP_HOME_SEARCH && sensorTransition >= 0) {
+    if (switchHomeEdgeStage == SWITCH_EDGE_SEEK_INACTIVE &&
+        sensorTransition == 0) {
+      if (switchHomeStartedInZone) {
+        switchHomeEntryCount = switchHomeTransitionCount;
+        switchHomePhase = SWITCH_HOME_REVERSE;
+      }
+      switchHomeEdgeStage = SWITCH_EDGE_SEEK_ACTIVE;
+      appLogPrintf("switch: active zone exit edge=%d angle=%d; %s",
+                   switchHomeTransitionCount, switchHomeTransitionAngle,
+                   switchHomeStartedInZone ? "searching back across start zone"
+                                           : "continuing to locate reed zone");
+    } else if (switchHomeEdgeStage == SWITCH_EDGE_SEEK_ACTIVE &&
+               sensorTransition == 1) {
+      if (!switchHomeStartedInZone)
+        switchHomeEntryCount = switchHomeTransitionCount;
+      switchHomeEdgeStage = SWITCH_EDGE_SEEK_EXIT;
+      appLogPrintf("switch: reed zone active edge count=%d angle=%d moving=%d",
+                   switchHomeTransitionCount, switchHomeTransitionAngle,
+                   switchHomeTransitionMoving);
+    } else if (switchHomeEdgeStage == SWITCH_EDGE_SEEK_EXIT &&
+               sensorTransition == 0) {
+      switchHomeExitCount = switchHomeTransitionCount;
+      const int zoneWidth = abs(switchHomeExitCount - switchHomeEntryCount);
+      if (zoneWidth < 1 || zoneWidth > SWITCH_HOME_MAX_ZONE_WIDTH) {
+        appLogPrintf("switch: invalid reed zone width=%d entry=%d exit=%d",
+                     zoneWidth, switchHomeEntryCount, switchHomeExitCount);
+        failSwitchOperation("границы зоны геркона не удалось измерить", true);
+        return;
+      }
+      switchHomeCenterCount = (switchHomeEntryCount + switchHomeExitCount) / 2;
+      appLogPrintf("switch: reed zone exit count=%d angle=%d width=%d center=%d",
+                   switchHomeExitCount, switchHomeTransitionAngle, zoneWidth,
+                   switchHomeCenterCount);
+      startHomeCenterReturn();
+      return;
+    }
   }
+
   if (now - switchOperationStart > switchTimeoutMs) {
     failSwitchOperation("таймаут движения", switchOperationIsHome());
     return;
@@ -725,9 +815,10 @@ void updateSwitch() {
   }
 
   const bool exactHomeAngle = switchOperation != SWITCH_OP_HOME_SETTLE &&
-                              switchOperation != SWITCH_OP_HOME_FINALIZE
+                              switchOperation != SWITCH_OP_HOME_FINALIZE &&
+                              switchOperation != SWITCH_OP_HOME_RETURN
                                   ? abs(shortestDelta(angle, switchTarget)) <= SWITCH_TOLERANCE
-                                  : switchAngleNearZero(angle);
+                                  : switchAngleNearHome(angle);
   const bool countInTolerance = abs(switchStepCount - switchGoal) <= SWITCH_TOLERANCE;
   if (countInTolerance && exactHomeAngle) {
     switchStableCount++;
@@ -747,6 +838,8 @@ void updateSwitch() {
   switchCorrecting = true;
   switchLastCommandAt = now;
   setServoPositionAtSpeed(SERVO_ID_SWITCH, switchGoal, switchOperationSpeed());
-  appLogPrintf("switch: correction %d/%d to goal %d", switchCorrectionCount,
-               SWITCH_MAX_CORRECTIONS, switchGoal);
+  appLogPrintf("switch: correction %d/%d angle=%d count=%d goal=%d countError=%d targetAngle=%d moving=%d reed=%s",
+               switchCorrectionCount, SWITCH_MAX_CORRECTIONS, angle, switchStepCount,
+               switchGoal, switchGoal - switchStepCount, switchTarget, moving,
+               switchHomeActive ? "active" : "inactive");
 }

@@ -1,4 +1,4 @@
-const API_VERSION = 12;  // должна совпадать с WWW_API_VERSION в прошивке
+const API_VERSION = 13;  // должна совпадать с WWW_API_VERSION в прошивке
 const TUNE_MAX = 2162;  // КПЕ и вариометр: 190° = 180° + 10° запас на проворот
 const MAX_FOR = {cap: TUNE_MAX, vario: TUNE_MAX};
 const STEPS = [-100, -10, -1, 1, 10, 100];
@@ -336,7 +336,7 @@ function showAmp(s) {
   chip('c-cap', servoChipClass(s.servoCap, s.capMoving, s.capFailed), 'КПЕ: ' + servoChipText(s.servoCap, s.capMoving, s.capFailed));
   let swText, swClass;
   if (s.swHomeSearch) {
-    swText = s.swHomeSettling ? 'доводка вала к 0°…' : 'поиск положения 1…';
+    swText = s.swHomeSettling ? 'возврат в центр зоны геркона…' : 'поиск границ зоны геркона…';
     swClass = 'wait';
   } else if (s.swHomeFailed) {
     swText = s.swError || 'поиск положения 1 завершился ошибкой';
@@ -369,7 +369,7 @@ function showAmp(s) {
     ? 'Геркон: нет связи с приводом'
     : 'Геркон положения 1: ' + (s.swHome ? 'активен' : 'не активен');
   $('switchstate').textContent = s.swHomeSearch
-    ? (s.swHomeSettling ? 'Доводка вала к 0°.' : 'Поиск положения 1. Пройдено шагов: ' + s.swHomeSteps + '.')
+    ? (s.swHomeSettling ? 'Возврат к центру зоны геркона.' : 'Поиск границ зоны геркона. Пройдено шагов: ' + s.swHomeSteps + '.')
     : s.swQueue > 0 ? 'Ожидающих команд: ' + s.swQueue + '.'
     : s.swError ? 'Ошибка: ' + s.swError
     : s.swZero ? 'Положение подтверждено.' : 'Положение не подтверждено.';

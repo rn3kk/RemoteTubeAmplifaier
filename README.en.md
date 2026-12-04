@@ -2,7 +2,7 @@
 
 [Русская версия](README.md)
 
-> **Current version — API 12: reed homing, relative band-switch movement and command queue.** The firmware and hardware flow still need a full bench check — see [Project status](#project-status).
+> **Current version — API 13: band-switch reed-zone centering, relative movement and command queue.** The new homing flow still needs a full bench check — see [Project status](#project-status).
 
 ![Wiring diagram](img/scheme.svg)
 
@@ -31,7 +31,7 @@ controller itself.
 - **Cool-down**: "Switch off" always removes the anode voltage and the anode power supply but keeps 220 V on for 5 minutes to cool the tube; a "Switch off immediately" button appears next to it.
 - **Protection**: a trip removes the 3000 V and blocks PTT (latched until reset from the web page); after a reset the anode voltage is switched on again when the amplifier is ready.
 - **Status on the page**: power-up stage with countdown, mains, anode supply, 3000 V anode, LF boost, PTT and the reason it is blocked, protection, link to each servo.
-- **Band switch position-1 sensor**: position 1 is confirmed from the reed sensor at startup, after link recovery and before amplifier power-up. A failed search or final shaft alignment leaves the position unknown and PTT blocked.
+- **Band switch position-1 sensor**: at startup, after link recovery and before amplifier power-up, the controller records both stable edges of the reed's active zone and returns to its midpoint. If the edges or return are not confirmed, the position stays unknown and PTT remains blocked.
 - **Service**: separate "Move servo shaft to 0°" and "Find position 1 by reed sensor" actions, next/previous checks, reed state, homing/alignment progress, errors and queued commands.
 - **Settings storage** in the ESP32 flash; the table can be downloaded to a file and uploaded back (to move it to another board).
 - Layout for desktop and phone.
@@ -179,7 +179,7 @@ and cool-down durations are `WARMUP_MS` and `COOLDOWN_MS`.
 ## First start
 
 1. **Servo IDs.** All servos ship with ID 1. Connect them to the bus one at a time and change the ID in the "Service" block of the page: variometer to 2, band switch to 3. The capacitor stays at 1. "Find servos" shows which servos respond.
-2. **Initial band-switch setup.** Disengage the coupling, set the mechanism manually to position 1 and adjust the reed sensor. Press "Move servo shaft to 0°"; couple the mechanism without moving the shaft or switch; then press "Find position 1 by reed sensor". Position 1 is confirmed only after the reed activates and the servo shaft reaches 0°. Moving the shaft to 0° alone does not identify the switch position.
+2. **Initial band-switch setup.** Set the mechanism manually to position 1, check the reed wiring and press "Find position 1 by reed sensor". The controller records both stable signal edges, computes the active-zone midpoint and returns the shaft there. If the reed is active at startup, it finds both exits from that zone, scanning about 90° on each side of the start point. Position 1 is confirmed only after the reed is active at the midpoint.
 3. **Check positions.** Use "next/previous" to check each 180° detent. If the servo link is lost, the position becomes unknown and position 1 is searched again after the link returns. PTT stays blocked if homing fails.
 4. **Frequency tuning.** Turn on "Tuning mode", select a frequency, adjust the capacitor, the variometer and the band switch position, enable "LF boost" if needed, press "Save". Tuned frequencies are marked with a green bar.
 5. **Backup.** In tuning mode, "Download" saves the table to `tubeamp-points.csv` (`frequency;capacitor;variometer;switch;LF boost`), "Upload" restores it. Files in the older format without the last two columns are read as "switch unset" and "LF boost off".
@@ -190,7 +190,7 @@ Enable the TCI server in ExpertSDR on your computer. In the amplifier page, enab
 
 The main page shows TCI connection status, radio on/off/unknown, frequency in MHz to 1 Hz and modulation for **RX1 / VFO A**. The radio frequency and the amplifier's selected memory frequency are displayed separately. The ESP32 connects even when no browser is open, retries every 5 seconds after failures and uses a WebSocket heartbeat. A successful connection does not imply that the radio is on: its state is unknown until START/STOP is received. Frequency and modulation are hidden when disconnected or stopped.
 
-Connection settings are separate from the servo settings CSV. Update all three page files together with the firmware (API 12).
+Connection settings are separate from the servo settings CSV. Update all three page files together with the firmware (API 13).
 
 ## Position control modes
 
@@ -208,7 +208,7 @@ In Auto + Tuning mode, clicking a memory sends its center frequency to the radio
 
 Open **Журнал** (Journal), then check **Записывать логи** (Record logs). This setting persists in flash and is restored before network and TCI startup. The journal records startup, network, amplifier and servo events, TCI connection/frequency/modulation changes and API errors. Timestamps show uptime since ESP32 startup.
 
-The journal refreshes every second while its tab is open. **Скачать логи** downloads `tubeamp-log.txt`. Disabling recording keeps existing messages available. RAM holds the latest 64 lines, up to 255 bytes per line, replacing old lines when full. Messages start fresh after reboot; only the checkbox is saved in flash. Update the firmware and all three page files together (API 12).
+The journal refreshes every second while its tab is open. **Скачать логи** downloads `tubeamp-log.txt`. Disabling recording keeps existing messages available. RAM holds the latest 64 lines, up to 255 bytes per line, replacing old lines when full. Messages start fresh after reboot; only the checkbox is saved in flash. Update the firmware and all three page files together (API 13).
 
 ## HTTP API
 
@@ -232,14 +232,14 @@ Responses are JSON. Capacitor and variometer positions are in steps 0..2162 (190
 | `POST /api/www` | upload web page files (multipart) |
 | `POST /api/servo/scan`, `POST /api/servo/id?from=&to=` | servo scan and ID change |
 | `POST /api/switch/zero` | move only the band switch servo shaft to 0°; logical position becomes unknown |
-| `POST /api/switch/home` | find position 1 by reed sensor and align the shaft to 0° |
+| `POST /api/switch/home` | find both active-zone edges, return to their midpoint and confirm position 1 |
 | `POST /api/switch/jog?dir=next\|prev` | step the band switch one position forward/back (180°) |
 
 The `tci` object in `/api/state` contains `host`, `port`, `enabled`, `link` (`disabled`, `connecting`, `connected`, `disconnected`, `error`), `running` (boolean or null), `frequency` (Hz or null) and `modulation` (string or null). Frequency and modulation are null when disconnected or stopped. Until START/STOP arrives, `running` is null while live frequency and modulation may be available.
 
 ## Project status
 
-**The current version (API 12) is implemented; bench checks for the new switch flow are still required.** Older test results refer to previous revisions.
+**The current version (API 13) is implemented; bench checks for both reed-zone edges, midpoint return and switch movement are still required.** Older test results refer to previous revisions.
 
 The current hardware is Waveshare ESP32-S3-ETH with W5500 Ethernet and SunSDR2 DX through
 the ExpertSDR TCI server on a computer. The user has confirmed a TCI connection. The firmware
