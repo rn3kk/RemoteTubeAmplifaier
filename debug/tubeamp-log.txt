@@ -1,0 +1,64 @@
+[0:12:32.958] switch: correction 1/2 to goal 778
+[0:12:33.158] switch: correction 2/2 to goal 778
+[0:12:33.356] switch queue: cancelled 1 command(s): исчерпаны корректирующие движения
+[0:12:33.356] switch: operation failed: исчерпаны корректирующие движения
+[0:12:34.494] switch queue: accepted type=1 pos=0 depth=1
+[0:12:34.494] switch: service request queued: next
+[0:12:34.547] switch: home search baseline at angle 754
+[0:12:34.710] switch: move goal=1010 angle=1010 logical=0 speed=1000
+[0:12:35.360] switch: move goal=1266 angle=1266 logical=0 speed=1000
+[0:12:35.910] switch: correction 1/2 to goal 1266
+[0:12:36.110] switch: correction 2/2 to goal 1266
+[0:12:36.308] switch queue: cancelled 1 command(s): исчерпаны корректирующие движения
+[0:12:36.308] switch: operation failed: исчерпаны корректирующие движения
+[0:12:48.851] switch queue: accepted type=1 pos=0 depth=1
+[0:12:48.851] switch: service request queued: next
+[0:12:48.905] switch: home search baseline at angle 1244
+[0:12:49.068] switch: move goal=1500 angle=1500 logical=0 speed=1000
+[0:12:49.442] switch home sensor -> active
+[0:12:49.468] switch: stopping scan after debounced sensor activation
+[0:12:49.868] switch: move goal=0 angle=0 logical=1 speed=1000
+[0:12:49.868] switch: home sensor confirmed, settling shaft to 0 degrees
+[0:12:50.223] switch home sensor -> inactive
+[0:12:51.716] switch queue: cancelled 1 command(s): геркон не активен после доводки к 0°
+[0:12:51.716] switch: operation failed: геркон не активен после доводки к 0°
+[0:12:53.331] switch queue: accepted type=2 pos=0 depth=1
+[0:12:53.332] switch: service request queued: prev
+[0:12:53.385] switch: home search baseline at angle 10
+[0:12:53.498] switch: move goal=266 angle=266 logical=0 speed=1000
+[0:12:54.098] switch: move goal=522 angle=522 logical=0 speed=1000
+[0:12:54.748] switch: move goal=778 angle=778 logical=0 speed=1000
+[0:12:55.298] switch: correction 1/2 to goal 778
+[0:12:55.498] switch: correction 2/2 to goal 778
+[0:12:55.696] switch queue: cancelled 1 command(s): исчерпаны корректирующие движения
+[0:12:55.696] switch: operation failed: исчерпаны корректирующие движения
+[0:12:57.140] switch queue: accepted type=2 pos=0 depth=1
+[0:12:57.140] switch: service request queued: prev
+[0:12:57.193] switch: home search baseline at angle 754
+[0:12:57.356] switch: move goal=1010 angle=1010 logical=0 speed=1000
+[0:12:58.006] switch: move goal=1266 angle=1266 logical=0 speed=1000
+[0:12:58.556] switch: correction 1/2 to goal 1266
+[0:12:58.756] switch: correction 2/2 to goal 1266
+[0:12:58.954] switch queue: cancelled 1 command(s): исчерпаны корректирующие движения
+[0:12:58.954] switch: operation failed: исчерпаны корректирующие движения
+[0:13:01.771] switch queue: accepted type=2 pos=0 depth=1
+[0:13:01.772] switch: service request queued: prev
+[0:13:01.825] switch: home search baseline at angle 1229
+[0:13:02.038] switch: move goal=1485 angle=1485 logical=0 speed=1000
+[0:13:02.444] switch home sensor -> active
+[0:13:02.495] switch: stopping scan after debounced sensor activation
+[0:13:02.745] switch: move goal=0 angle=0 logical=1 speed=1000
+[0:13:02.745] switch: home sensor confirmed, settling shaft to 0 degrees
+[0:13:03.096] switch home sensor -> inactive
+[0:13:04.593] switch queue: cancelled 1 command(s): геркон не активен после доводки к 0°
+[0:13:04.593] switch: operation failed: геркон не активен после доводки к 0°
+[0:13:07.076] switch queue: accepted type=1 pos=0 depth=1
+[0:13:07.076] switch: service request queued: next
+[0:13:07.130] switch: home search baseline at angle 10
+[0:13:07.258] switch: move goal=266 angle=266 logical=0 speed=1000
+[0:13:07.909] switch: move goal=522 angle=522 logical=0 speed=1000
+[0:13:08.559] switch: move goal=778 angle=778 logical=0 speed=1000
+[0:13:09.109] switch: correction 1/2 to goal 778
+[0:13:09.309] switch: correction 2/2 to goal 778
+[0:13:09.507] switch queue: cancelled 1 command(s): исчерпаны корректирующие движения
+[0:13:09.507] switch: operation failed: исчерпаны корректирующие движения
