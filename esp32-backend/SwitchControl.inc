@@ -831,14 +831,15 @@ void updateSwitch() {
   if (now - switchLastCommandAt < 200)
     return;
   if (switchCorrectionCount >= SWITCH_MAX_CORRECTIONS) {
-    failSwitchOperation("исчерпаны корректирующие движения", switchOperationIsHome());
+    failSwitchOperation("привод остановился не у цели после двух повторных команд",
+                        switchOperationIsHome());
     return;
   }
   switchCorrectionCount++;
   switchCorrecting = true;
   switchLastCommandAt = now;
   setServoPositionAtSpeed(SERVO_ID_SWITCH, switchGoal, switchOperationSpeed());
-  appLogPrintf("switch: correction %d/%d angle=%d count=%d goal=%d countError=%d targetAngle=%d moving=%d reed=%s",
+  appLogPrintf("switch: повтор команды цели %d/%d angle=%d count=%d goal=%d countError=%d targetAngle=%d moving=%d reed=%s",
                switchCorrectionCount, SWITCH_MAX_CORRECTIONS, angle, switchStepCount,
                switchGoal, switchGoal - switchStepCount, switchTarget, moving,
                switchHomeActive ? "active" : "inactive");

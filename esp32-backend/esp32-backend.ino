@@ -82,7 +82,7 @@ const uint32_t SWITCH_TIMEOUT_BASE_MS = 3000;
 const uint32_t SWITCH_CHECK_MS = 50;
 const uint32_t SWITCH_MAX_SAMPLE_GAP_MS = 500;
 const int SWITCH_STABLE_READS = 3;
-const int SWITCH_MAX_CORRECTIONS = 2;
+const int SWITCH_MAX_CORRECTIONS = 2; // повторные отправки одной цели на каждое движение
 const int SWITCH_QUEUE_CAPACITY = 16;
 const int SWITCH_GOAL_REBASE_AT = 24000;
 const int PTT_RELEASE_MS = 30;   // пауза между снятием разрешения PTT и поворотом переключателя БМЗ
@@ -97,7 +97,7 @@ const int SWITCH_HOME_STEP = 64;             // мелкий шаг для фи�
 const int SWITCH_HOME_MAX_ZONE_WIDTH = 1024; // максимальная допустимая ширина зоны для центра
 const int SWITCH_HOME_ACTIVE_START_LIMIT = SWITCH_STEPS_PER_POS / 2; // около 90° от старта в каждую сторону
 const int SWITCH_HOME_SEARCH_LIMIT = 5 * SWITCH_STEPS_PER_POS;
-const uint32_t SWITCH_HOME_TIMEOUT_MS = 60000;
+const uint32_t SWITCH_HOME_TIMEOUT_MS = 180000; // запас на полный медленный проход обеих сторон
 #endif
 
 // Входы от усилителя, активный уровень INPUT_ACTIVE_LEVEL (замыкание на GND или выход оптрона)

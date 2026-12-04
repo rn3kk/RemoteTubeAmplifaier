@@ -216,7 +216,7 @@ Responses are JSON. Capacitor and variometer positions are in steps 0..2162 (190
 
 | Method | Purpose |
 |---|---|
-| `GET /api/state` | full current state: frequency, positions, mode, power-up stage, relays (`power`, `soft`, `anodePsu`, `anode`, `lf`), protection, PTT permission (`pttAllowed`, `pttReason`), servo links; for the band switch: reed level, position validity, homing/alignment, correction, queue depth and error |
+| `GET /api/state` | full current state: frequency, positions, mode, power-up stage, relays (`power`, `soft`, `anodePsu`, `anode`, `lf`), protection, PTT permission (`pttAllowed`, `pttReason`), servo links; for the band switch: reed level, position validity, homing/alignment, retry-to-target status, queue depth and error |
 | `POST /api/tci` | save form-urlencoded `host`, `port`, `enabled=0\|1` in tuning mode; returns current state |
 | `GET /api/logs`, `GET /api/logs/download` | current UTF-8 journal; the second address downloads a text file |
 | `POST /api/logs?enabled=0\|1` | persist recording setting; returns state with `logsEnabled` |

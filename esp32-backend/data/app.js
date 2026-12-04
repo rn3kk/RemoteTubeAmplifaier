@@ -348,7 +348,7 @@ function showAmp(s) {
     swText = s.swError || 'положение неизвестно — найдите положение 1 по геркону';
     swClass = 'bad';
   } else if (s.swCorrecting) {
-    swText = 'коррекция движения';
+    swText = 'повтор команды цели';
     swClass = 'wait';
   } else if (s.swMoving) {
     swText = 'поворот';
