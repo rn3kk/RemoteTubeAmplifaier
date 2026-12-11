@@ -90,14 +90,17 @@ function showLogging(s) {
 }
 
 function selectLogTab(open) {
+  const dialog = $("log-panel");
+  if (logTabOpen === open) return;
   logTabOpen = open;
-  $('layout').classList.toggle('show-logs', open);
-  $('log-panel').hidden = !open;
-  $('tab-logs').classList.toggle('active', open);
-  $('tab-control').classList.toggle('active', !open);
-  $('tab-logs').setAttribute('aria-pressed', String(open));
-  $('tab-control').setAttribute('aria-pressed', String(!open));
-  if (open) refreshLogs();
+  if (open) {
+    dialog.hidden = false;
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    refreshLogs();
+  } else {
+    if (typeof dialog.close === "function") dialog.close();
+    dialog.hidden = true;
+  }
 }
 
 async function refreshLogs() {
@@ -146,9 +149,11 @@ async function saveLogging() {
 }
 
 function openLogs() { selectLogTab(true); }
-function openControls() { selectLogTab(false); }
-$('tab-logs').addEventListener('click', openLogs);
-$('tab-control').addEventListener('click', openControls);
+function closeLogs() { selectLogTab(false); }
+function cancelLogs(event) { event.preventDefault(); closeLogs(); }
+$("open-logs").addEventListener("click", openLogs);
+$("close-logs").addEventListener("click", closeLogs);
+$("log-panel").addEventListener("cancel", cancelLogs);
 $('logging').addEventListener('change', saveLogging);
 setInterval(refreshLogs, 1000);
 

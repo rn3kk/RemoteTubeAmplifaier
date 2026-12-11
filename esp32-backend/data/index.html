@@ -9,23 +9,10 @@
 <body>
 <div class="layout" id="layout">
 <h1>Ламповый усилитель на базе УМ от Р-140</h1>
-<nav id="page-tabs" aria-label="Разделы страницы">
-  <button type="button" id="tab-control" class="active" aria-pressed="true">Управление</button>
-  <button type="button" id="tab-logs" aria-pressed="false">Журнал</button>
-</nav>
-<section id="log-panel" hidden aria-label="Журнал контроллера">
-  <div class="actions">
-    <label class="mode"><input type="checkbox" id="logging" disabled> Записывать логи</label>
-    <a id="logs-download" class="download-button" href="/api/logs/download" download="tubeamp-log.txt">Скачать логи</a>
-  </div>
-  <div class="hint">Галка сохраняется при выключении питания. Здесь — последние сообщения текущего запуска;
-    при заполнении журнала старые строки заменяются новыми.</div>
-  <div id="log-message" role="status"></div>
-  <pre id="log-output" tabindex="0" aria-label="Сообщения журнала"></pre>
-</section>
 <div class="area-amp">
   <div id="version" hidden>Файлы страницы и прошивка разных версий: обновите файлы страницы (сервис внизу) или прошивку.</div>
   <div id="amp">
+    <h2 class="amp-title">Управление усилителем</h2>
     <div class="head">
       <button id="power">Включить</button>
       <span id="ampstate">-</span>
@@ -46,7 +33,6 @@
       <span class="chip" id="c-switch">Переключатель</span>
     </div>
     <div id="ampnote"></div>
-  </div>
   <div id="transceiver">
     <div class="title">SunSDR2 DX · RX1 / VFO A</div>
     <div class="chips">
@@ -58,6 +44,20 @@
   </div>
   <div id="state">Частота ячейки: <b id="freq">-</b> кГц, КПЕ: <b id="cap">-</b>, вариометр: <b id="vario">-</b>, БМЗ: <b id="sw">-</b>
     <span id="error"></span></div>
+  </div>
+  <section class="measurements" aria-labelledby="measurements-title">
+    <div class="measurements-heading"><div><h2 id="measurements-title">Измерения усилителя</h2><p>Токи лампы и выходная мощность</p></div><span class="measurements-badge">Макет · нет данных</span></div>
+    <div class="measurement-grid">
+      <article class="measurement-card"><div class="measurement-name">Анодный ток <span>IA</span></div><div class="measurement-value">— <small>мА</small></div><div class="measurement-scale anode-zones" role="img" aria-label="До 850 мА допустимый ток, от 850 до 900 мА предупреждение, выше 900 мА защита"></div><div class="measurement-range"><span>0</span><span>1000 мА</span></div><div class="measurement-detail"><span class="zone-normal">до 850</span> · <span class="zone-warning">&gt;850–900</span> · <span class="zone-danger">защита &gt; 900 мА</span></div></article>
+      <article class="measurement-card"><div class="measurement-name">Ток второй сетки <span>IG2</span></div><div class="measurement-value">— <small>мА</small></div><div class="measurement-scale screen-zones" role="img" aria-label="До 55 мА допустимый ток, от 55 до 70 мА предупреждение, от 70 мА защита"></div><div class="measurement-range"><span>0</span><span>80 мА</span></div><div class="measurement-detail"><span class="zone-normal">до 55</span> · <span class="zone-warning">&gt;55–&lt;70</span> · <span class="zone-danger">защита ≥ 70 мА</span><br>С вычетом холостого тока</div></article>
+      <article class="measurement-card"><div class="measurement-name">Ток первой сетки <span>IG1</span></div><div class="measurement-value">— <small>мА</small></div><div class="measurement-scale bipolar" aria-hidden="true"></div><div class="measurement-range"><span>−1 мА</span><span>0</span><span>+1 мА</span></div><div class="measurement-detail">Измерение без защиты</div></article>
+      <article class="measurement-card"><div class="measurement-name">Выходная мощность <span>RF</span></div><div class="measurement-value">— <small>% шкалы</small></div><div class="measurement-scale" aria-hidden="true"></div><div class="measurement-range"><span>0</span><span>100 %</span></div><div class="measurement-detail">Шкала мощности ожидает калибровки</div></article>
+    </div>
+    <div class="measurement-status"><div class="measurement-status-text"><strong>Защита: состояние неизвестно</strong><span>Причина срабатывания: нет данных</span></div><button type="button" disabled>Сбросить защиту</button></div>
+    <div class="measurement-calibration"><div><strong>Холостой ток второй сетки</strong><span>Калибровка: нет данных</span></div><button type="button" disabled>Калибровать</button></div>
+    <p class="measurement-caption">Предварительный вид. Измерения и кнопки пока не подключены.</p>
+  </section>
+
 </div>
 <div class="area-tune">
   <div id="control-mode">
@@ -111,6 +111,7 @@
     <button id="import">Загрузить</button>
     <input type="file" id="importfile" accept=".csv,text/csv,text/plain" hidden>
   </div>
+  <button type="button" id="open-logs" class="open-logs">Открыть журнал</button>
   <details id="service">
     <summary>Сервис: ID сервоприводов</summary>
     <div class="hint">Прошивка управляет КПЕ по ID 1, вариометром по ID 2. С завода у приводов ID 1:
@@ -136,6 +137,17 @@
   </details>
 </div>
 </div>
+<dialog id="log-panel" hidden aria-labelledby="log-title">
+  <div class="log-heading"><h2 id="log-title">Журнал контроллера</h2><button type="button" id="close-logs" aria-label="Закрыть журнал">Закрыть</button></div>
+  <div class="actions">
+    <label class="mode"><input type="checkbox" id="logging" disabled> Записывать логи</label>
+    <a id="logs-download" class="download-button" href="/api/logs/download" download="tubeamp-log.txt">Скачать логи</a>
+  </div>
+  <div class="hint">Галка сохраняется при выключении питания. Здесь — последние сообщения текущего запуска;
+    при заполнении журнала старые строки заменяются новыми.</div>
+  <div id="log-message" role="status"></div>
+  <pre id="log-output" tabindex="0" aria-label="Сообщения журнала"></pre>
+</dialog>
 <script src="app.js"></script>
 </body>
 </html>

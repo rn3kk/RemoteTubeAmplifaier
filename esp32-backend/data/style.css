@@ -1,25 +1,25 @@
 * { box-sizing: border-box; }
 body { font-family: sans-serif; margin: 0; background: #1b1d21; color: #e6e6e6; }
 .layout { max-width: 1280px; margin: 0 auto; padding: 16px; display: grid; gap: 16px;
-          grid-template-columns: 1fr; grid-template-areas: "title" "tabs" "amp" "table" "tune" "extra"; }
+          grid-template-columns: 1fr; grid-template-areas: "title" "amp" "table" "tune" "extra"; }
 .layout > * { min-width: 0; }
 h1 { grid-area: title; font-size: 20px; margin: 0; }
 .area-amp { grid-area: amp; }
 .area-tune { grid-area: tune; }
 .area-table { grid-area: table; }
 .area-extra { grid-area: extra; }
-/* компьютер: слева состояние и настройка, справа таблица частот */
+/* На широком экране состояние и измерения расположены рядом. */
 @media (min-width: 900px) {
   .layout { grid-template-columns: minmax(360px, 440px) 1fr; align-items: start;
-            grid-template-areas: "title title" "tabs tabs" "amp table" "tune extra"; }
+            grid-template-areas: "title title" "amp amp" "tune table" "extra extra"; }
 }
-#page-tabs { grid-area: tabs; display: flex; gap: 8px; }
-#page-tabs button.active { border-color: #ffb347; color: #ffb347; }
-.layout.show-logs { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "tabs" "logs"; }
-.layout.show-logs .area-amp, .layout.show-logs .area-tune,
-.layout.show-logs .area-table, .layout.show-logs .area-extra { display: none; }
-#log-panel { grid-area: logs; min-width: 0; }
+#log-panel { width: min(800px, calc(100% - 24px)); max-height: calc(100% - 24px); margin: auto; padding: 16px;
+             border: 1px solid #4a4e57; border-radius: 8px; background: #202329; color: #e6e6e6; }
 #log-panel[hidden] { display: none; }
+#log-panel::backdrop { background: rgba(0, 0, 0, .7); }
+.log-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.log-heading h2 { margin: 0; font-size: 18px; }
+.open-logs { margin-bottom: 16px; }
 #log-panel .mode { margin: 0; }
 #log-panel .hint { margin-top: 12px; }
 #log-output { height: 55vh; min-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -123,4 +123,46 @@ input[type=range]:disabled { opacity: .4; }
   .steps { grid-template-columns: repeat(3, 1fr); }
   #switch { grid-template-columns: repeat(5, 1fr); }
   .band { grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); }
+}
+
+/* Предварительный вид панели измерений */
+.measurements { margin-top: 12px; padding: 14px; border: 1px solid #454b55; border-radius: 8px; background: #202329; }
+.measurements-heading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
+.measurements-heading h2 { margin: 0; font-size: 17px; }
+.measurements-heading p { margin: 4px 0 0; color: #9aa0aa; font-size: 13px; }
+.measurements-badge { border: 1px solid #625a46; border-radius: 12px; padding: 4px 8px; color: #e8c888; font-size: 11px; white-space: nowrap; }
+.measurement-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.measurement-card { min-width: 0; padding: 11px; border: 1px solid #3b414a; border-radius: 7px; background: #191c21; }
+.measurement-name { display: flex; justify-content: space-between; gap: 4px; color: #d9dde2; font-size: 13px; font-weight: bold; }
+.measurement-name span { color: #8a929e; font-size: 11px; }
+.measurement-value { margin: 9px 0 12px; color: #e6e6e6; font-size: 27px; font-weight: bold; line-height: 1; font-variant-numeric: tabular-nums; }
+.measurement-value small { color: #9aa0aa; font-size: 12px; font-weight: normal; }
+.measurement-scale { position: relative; height: 6px; border-radius: 3px; background: #434a54; }
+.measurement-scale.anode-zones { background: linear-gradient(to right, #4caa64 0 85%, #d5aa49 85% 90%, #d45b5b 90% 100%); }
+.measurement-scale.screen-zones { background: linear-gradient(to right, #4caa64 0 68.75%, #d5aa49 68.75% 87.5%, #d45b5b 87.5% 100%); }
+.zone-normal { color: #80d595; }
+.zone-warning { color: #eac36e; }
+.zone-danger { color: #ff9292; }
+.measurement-scale.bipolar::after { content: ""; position: absolute; left: 50%; top: -3px; height: 12px; width: 1px; background: #828b98; }
+.measurement-range { display: flex; justify-content: space-between; gap: 3px; margin-top: 5px; color: #929aa5; font-size: 10px; }
+.measurement-detail { min-height: 28px; margin-top: 9px; color: #aeb6c0; font-size: 11px; line-height: 1.35; }
+.measurement-status, .measurement-calibration { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding: 10px; border-radius: 6px; background: #303139; }
+.measurement-status { border-left: 3px solid #a18b60; }
+.measurement-status-text, .measurement-calibration > div { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.measurement-status-text span, .measurement-calibration span { color: #aeb6c0; }
+.measurement-status button, .measurement-calibration button { flex-shrink: 0; font-size: 12px; }
+.measurement-caption { margin: 10px 0 0; color: #9aa0aa; font-size: 11px; }
+@media (max-width: 380px) {
+  .measurement-status, .measurement-calibration { align-items: flex-start; flex-direction: column; }
+  .measurement-status button, .measurement-calibration button { width: 100%; }
+}
+
+/* Единые размеры и расположение блоков управления и измерений. */
+.area-amp { display: grid; gap: 12px; }
+.area-amp > * { min-width: 0; }
+#amp, .measurements { margin: 0; padding: 14px; border: 1px solid #454b55; border-radius: 8px; background: #202329; }
+.amp-title { margin: 0 0 14px; font-size: 17px; }
+@media (min-width: 900px) {
+  .area-amp { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
+  .area-amp > #version { grid-column: 1 / -1; }
 }
