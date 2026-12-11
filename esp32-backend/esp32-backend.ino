@@ -7,6 +7,8 @@
 #include <WiFi.h>
 #endif
 #include <Preferences.h>
+#include <math.h>
+#include <stdlib.h>
 #include <SPI.h>
 #include <LittleFS.h>
 #include <WebServer.h>
@@ -14,6 +16,7 @@
 #include "AppLog.h"
 #include "ControlLogic.h"
 #include "SwitchLogic.h"
+#include "Measurements.h"
 #include <esp_system.h>
 
 // ---------- Настройки ----------
@@ -65,7 +68,28 @@ const int RELAY_3000V_TO_TUBE_PIN = 42;  // реле 5: подача анодн�
 const int RELAY_PTT_AVAILABLE_PIN = 15;  // реле 6: разрешение PTT (PTT_IS_AVAILABLE), NO в цепи запроса
 
 // Версия API для файлов веб-страницы: страница сверяет её со своей и предупреждает о расхождении
-const int WWW_API_VERSION = 14;
+const int WWW_API_VERSION = 16;
+
+// Опрос включён по запросу; номиналы и полярность требуют стендовой проверки.
+const bool MEASUREMENTS_ENABLED = true;
+const MeasurementConfig measurementConfig = {
+  1, 2,             // SDA, SCL
+  0x41, 0x40,       // INA226, INA3221; семибитные I²C-адреса
+  1, 2, 3,          // INA3221: анод, вторая сетка, указатель мощности
+  0.05f, 0.39f, 20.0f, 470.0f, // Ом: предварительные номиналы
+  1, 1, 1, 1        // полярность: требуется проверить на стенде
+};
+Measurements measurements;
+const int INA_CRITICAL_PIN = 16;
+struct MeasurementCalibration {
+  float anodeOffset;
+  float screenOffset;
+  float gridOffset;
+  float powerOffset;
+  float screenIdle;
+  uint32_t idleValid;
+};
+MeasurementCalibration measurementCalibration = {};
 
 TciSettings tciSettings;
 bool tciAvailable = false;
@@ -210,6 +234,8 @@ bool relayPttAvailable = false;  // реле 6: разрешение PTT для 
 bool lfBoost = false;            // реле 4: подстёжка НЧ для текущей ячейки
 bool lfSwitching = false;        // переключение подстёжки, PTT снят на время
 bool protectionLatched = false;  // защита сработала, PTT запрещён до сброса с веб-страницы
+uint16_t criticalCauses = 0;
+bool criticalUnknown = false;
 enum SwitchOperation { SWITCH_OP_IDLE, SWITCH_OP_HOME_ALIGN, SWITCH_OP_HOME_SCAN,
                        SWITCH_OP_HOME_CHECK, SWITCH_OP_MOVE, SWITCH_OP_ZERO };
 enum SwitchCommandType { SWITCH_CMD_POSITION, SWITCH_CMD_NEXT, SWITCH_CMD_PREVIOUS,
@@ -691,6 +717,26 @@ void updatePtt() {
   }
 }
 
+// CRITICAL читается раньше опроса датчиков: сначала снимаем разрешения,
+// только потом читаем флаги, которые INA3221 сбрасывает при чтении.
+void updateCriticalProtection() {
+  const bool active = digitalRead(INA_CRITICAL_PIN) == LOW;
+  uint16_t causes = measurements.takeCriticalFlags();
+  if (!active && causes == 0) return;
+  protectionLatched = true;
+  updatePtt();
+  if (relayHv) {
+    relayHv = false;
+    setRelay(RELAY_3000V_TO_TUBE_PIN, false);
+  }
+  if (active && measurements.configured()) {
+    measurements.readCriticalFlags();
+    causes |= measurements.takeCriticalFlags();
+  }
+  criticalCauses |= causes;
+  if (causes == 0) criticalUnknown = true;
+}
+
 // Начинает перестройку привода КПЕ или вариометра. Движение этих приводов не блокирует PTT.
 // Цель отправляется всегда, даже прежняя: привод мог потерять питание и удержание.
 void startRetune(Retune &r, int target) {
@@ -862,7 +908,6 @@ void setAmpState(AmpState next) {
 void startAmpPowerSequence() {
   if (ampState != AMP_OFF)
     return;
-  protectionLatched = false;
   relayPower = true;
   setRelay(RELAY_POWER_PIN, true);
   setAmpState(AMP_SOFTSTART);
@@ -1028,6 +1073,77 @@ const char *jsonBool(bool value) {
   return value ? "true" : "false";
 }
 
+// Значение старше секунды не считаем актуальным.
+String measurementNumber(const MeasurementValue &value, uint32_t now, float offset) {
+  return value.valid && now - value.sampledAt <= 1000 ? String(value.value + offset, 3) : String("null");
+}
+
+void sendError(int code, const char *message);
+void sendState();
+
+bool validMeasurementCalibration(const MeasurementCalibration &c) {
+  if (!isfinite(c.anodeOffset) || !isfinite(c.screenOffset) || !isfinite(c.gridOffset) ||
+      !isfinite(c.powerOffset) || !isfinite(c.screenIdle) || c.idleValid > 1 ||
+      fabsf(c.screenOffset) > 1000 || fabsf(c.gridOffset) > 1000 ||
+      fabsf(c.powerOffset) > 100000 || c.screenIdle < 0) return false;
+  const float anodeSteps = (900.0f - c.anodeOffset) * measurementConfig.anodeShuntOhms / 0.04f;
+  const float screenSteps = (70.0f + c.screenIdle - c.screenOffset) * measurementConfig.screenShuntOhms / 0.04f;
+  return anodeSteps >= 0 && anodeSteps < 4095 &&
+      (!c.idleValid || (screenSteps > 0 && screenSteps < 4095));
+}
+
+void loadMeasurementCalibration() {
+  MeasurementCalibration stored = {};
+  if (prefs.getBytesLength("measurecal") == sizeof(stored) &&
+      prefs.getBytes("measurecal", &stored, sizeof(stored)) == sizeof(stored) &&
+      validMeasurementCalibration(stored)) measurementCalibration = stored;
+  measurements.setCalibration(measurementCalibration.anodeOffset, measurementCalibration.screenOffset,
+                              measurementCalibration.idleValid, measurementCalibration.screenIdle);
+}
+
+bool readCalibrationArgument(const char *name, float &value) {
+  if (!server.hasArg(name)) return false;
+  const String text = server.arg(name);
+  if (text.length() == 0) return false;
+  char *end = nullptr;
+  value = strtof(text.c_str(), &end);
+  return end != text.c_str() && *end == 0 && isfinite(value);
+}
+
+void handleMeasurementCalibration() {
+  MeasurementCalibration next = {};
+  if (!readCalibrationArgument("anode", next.anodeOffset) ||
+      !readCalibrationArgument("screen", next.screenOffset) ||
+      !readCalibrationArgument("grid", next.gridOffset) ||
+      !readCalibrationArgument("power", next.powerOffset)) {
+    sendError(400, "Введите численные корректировки всех каналов");
+    return;
+  }
+  const String idle = server.arg("idle");
+  if (idle.length()) {
+    if (!readCalibrationArgument("idle", next.screenIdle)) {
+      sendError(400, "Некорректный холостой ток");
+      return;
+    }
+    next.idleValid = 1;
+  }
+  if (!validMeasurementCalibration(next)) {
+    sendError(400, "Значение вне диапазона измерения или порога защиты");
+    return;
+  }
+  if (protectionLatched || digitalRead(INA_CRITICAL_PIN) == LOW) {
+    sendError(409, "Сначала устраните причину и сбросьте защиту");
+    return;
+  }
+  if (prefs.putBytes("measurecal", &next, sizeof(next)) != sizeof(next)) {
+    sendError(500, "Не удалось сохранить настройки");
+    return;
+  }
+  measurementCalibration = next;
+  measurements.setCalibration(next.anodeOffset, next.screenOffset, next.idleValid, next.screenIdle);
+  sendState();
+}
+
 // pcap/pvario/psw - положения из таблицы для текущей частоты
 void sendState() {
   const Point *p = findPoint(currentFreqKhz);
@@ -1080,6 +1196,27 @@ void sendState() {
           "\",\"running\":" + (connected && tci.radio.runningKnown ? jsonBool(tci.radio.running) : "null") +
           ",\"frequency\":" + (dataValid && tci.radio.frequencyValid ? String(tci.radio.frequencyHz) : String("null")) +
           ",\"modulation\":" + (dataValid && tci.radio.modulationValid ? String("\"") + tci.radio.modulation + "\"" : String("null")) + "}}";
+  const uint32_t measurementNow = millis();
+  json.remove(json.length() - 1);
+  json += String(",\"measurements\":{\"configured\":") + jsonBool(measurements.configured()) +
+          ",\"ina226\":\"" + measurements.ina226Status() + "\",\"ina3221\":\"" + measurements.ina3221Status() +
+          "\",\"anodeMa\":" + measurementNumber(measurements.anode(), measurementNow, measurementCalibration.anodeOffset) +
+          ",\"screenRawMa\":" + measurementNumber(measurements.screenRaw(), measurementNow, measurementCalibration.screenOffset) +
+          ",\"gridMa\":" + measurementNumber(measurements.grid(), measurementNow, measurementCalibration.gridOffset) +
+          ",\"powerUa\":" + measurementNumber(measurements.powerMicroamps(), measurementNow, measurementCalibration.powerOffset) +
+          ",\"screenMa\":" + (measurementCalibration.idleValid ?
+              measurementNumber(measurements.screenRaw(), measurementNow, measurementCalibration.screenOffset - measurementCalibration.screenIdle) : String("null")) +
+          ",\"screenCalibrated\":" + jsonBool(measurementCalibration.idleValid) +
+          ",\"anodeLimitSet\":" + jsonBool(measurements.anodeLimitReady()) +
+          ",\"screenLimitSet\":" + jsonBool(measurements.screenLimitReady()) +
+          ",\"criticalStatus\":\"" + measurements.criticalStatus() + "\"" +
+          ",\"criticalCauses\":" + String(criticalCauses) +
+          ",\"criticalUnknown\":" + jsonBool(criticalUnknown) +
+          ",\"anodeOffset\":" + String(measurementCalibration.anodeOffset, 3) +
+          ",\"screenOffset\":" + String(measurementCalibration.screenOffset, 3) +
+          ",\"gridOffset\":" + String(measurementCalibration.gridOffset, 3) +
+          ",\"powerOffset\":" + String(measurementCalibration.powerOffset, 3) +
+          ",\"screenIdle\":" + (measurementCalibration.idleValid ? String(measurementCalibration.screenIdle, 3) : String("null")) + "}}";
   server.send(200, "application/json", json);
 }
 
@@ -1534,11 +1671,31 @@ void handlePower() {
 }
 
 void handleProtectionReset() {
-  if (protectionInput.active) {
+  if (protectionInput.active || digitalRead(INPUT_PROTECTION_PIN) == INPUT_ACTIVE_LEVEL ||
+      digitalRead(INA_CRITICAL_PIN) == LOW) {
     sendError(409, "сигнал защиты ещё активен");
     return;
   }
+  if (criticalCauses || criticalUnknown) {
+    const MeasurementValue anode = measurements.anode();
+    const MeasurementValue screen = measurements.screenRaw();
+    const uint32_t now = millis();
+    if (!measurements.anodeLimitReady() || !anode.valid || now - anode.sampledAt > 500 ||
+        (measurementCalibration.idleValid && (!measurements.screenLimitReady() ||
+         !screen.valid || now - screen.sampledAt > 500))) {
+      sendError(409, "нет достоверных данных датчиков для сброса");
+      return;
+    }
+    if (anode.value + measurementCalibration.anodeOffset > 900.0f ||
+        (measurementCalibration.idleValid && screen.value + measurementCalibration.screenOffset -
+         measurementCalibration.screenIdle >= 70.0f)) {
+      sendError(409, "ток всё ещё выше порога защиты");
+      return;
+    }
+  }
   protectionLatched = false;
+  criticalCauses = 0;
+  criticalUnknown = false;
   if (ampState == AMP_READY) {
     relayHv = true;
     setRelay(RELAY_3000V_TO_TUBE_PIN, true);
@@ -1734,6 +1891,7 @@ void setup() {
     pinMode(pin, OUTPUT);
     setRelay(pin, false);
   }
+  pinMode(INA_CRITICAL_PIN, INPUT_PULLUP);
   pinMode(protectionInput.pin, INPUT_PULLUP);
   protectionInput.raw = protectionInput.active = digitalRead(protectionInput.pin) == INPUT_ACTIVE_LEVEL;
 #if SWITCH_HOME_ENABLED
@@ -1743,7 +1901,9 @@ void setup() {
   switchHomeSince = millis();
 #endif
 
+  if (MEASUREMENTS_ENABLED) measurements.begin(measurementConfig);
   prefs.begin(PREFS_NAMESPACE, false);
+  loadMeasurementCalibration();
   appLogBegin(prefs.getBool("logging", false));
   appLogPrintf("boot: API %d, reset reason %d", WWW_API_VERSION, static_cast<int>(esp_reset_reason()));
   buildPoints();
@@ -1783,6 +1943,7 @@ void setup() {
   server.on("/api/points.csv", HTTP_POST, handleImport);
   server.on("/api/power", HTTP_POST, handlePower);
   server.on("/api/protection/reset", HTTP_POST, handleProtectionReset);
+  server.on("/api/measurements/calibration", HTTP_POST, handleMeasurementCalibration);
   server.on("/api/servo/scan", HTTP_POST, handleServoScan);
   server.on("/api/servo/id", HTTP_POST, handleServoId);
   server.on("/api/switch/zero", HTTP_POST, handleSwitchZero);
@@ -1793,6 +1954,9 @@ void setup() {
 }
 
 void loop() {
+  updateCriticalProtection();
+  measurements.update(millis());
+  updateCriticalProtection();
   updateAutomaticControl();
   updateAmp();
   pollServos();

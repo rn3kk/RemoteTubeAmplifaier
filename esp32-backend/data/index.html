@@ -46,16 +46,29 @@
     <span id="error"></span></div>
   </div>
   <section class="measurements" aria-labelledby="measurements-title">
-    <div class="measurements-heading"><div><h2 id="measurements-title">Измерения усилителя</h2><p>Токи лампы и выходная мощность</p></div><span class="measurements-badge">Макет · нет данных</span></div>
+    <div class="measurements-heading"><div><h2 id="measurements-title">Измерения усилителя</h2><p>Токи лампы и выходная мощность</p></div><span class="measurements-badge" id="measurement-state">Нет данных</span></div>
     <div class="measurement-grid">
-      <article class="measurement-card"><div class="measurement-name">Анодный ток <span>IA</span></div><div class="measurement-value">— <small>мА</small></div><div class="measurement-scale anode-zones" role="img" aria-label="До 850 мА допустимый ток, от 850 до 900 мА предупреждение, выше 900 мА защита"></div><div class="measurement-range"><span>0</span><span>1000 мА</span></div><div class="measurement-detail"><span class="zone-normal">до 850</span> · <span class="zone-warning">&gt;850–900</span> · <span class="zone-danger">защита &gt; 900 мА</span></div></article>
-      <article class="measurement-card"><div class="measurement-name">Ток второй сетки <span>IG2</span></div><div class="measurement-value">— <small>мА</small></div><div class="measurement-scale screen-zones" role="img" aria-label="До 55 мА допустимый ток, от 55 до 70 мА предупреждение, от 70 мА защита"></div><div class="measurement-range"><span>0</span><span>80 мА</span></div><div class="measurement-detail"><span class="zone-normal">до 55</span> · <span class="zone-warning">&gt;55–&lt;70</span> · <span class="zone-danger">защита ≥ 70 мА</span><br>С вычетом холостого тока</div></article>
-      <article class="measurement-card"><div class="measurement-name">Ток первой сетки <span>IG1</span></div><div class="measurement-value">— <small>мА</small></div><div class="measurement-scale bipolar" aria-hidden="true"></div><div class="measurement-range"><span>−1 мА</span><span>0</span><span>+1 мА</span></div><div class="measurement-detail">Измерение без защиты</div></article>
-      <article class="measurement-card"><div class="measurement-name">Выходная мощность <span>RF</span></div><div class="measurement-value">— <small>% шкалы</small></div><div class="measurement-scale" aria-hidden="true"></div><div class="measurement-range"><span>0</span><span>100 %</span></div><div class="measurement-detail">Шкала мощности ожидает калибровки</div></article>
+      <article class="measurement-card"><div class="measurement-name">Анодный ток <span>IA</span></div><div class="measurement-value"><span id="measure-anode">—</span> <small>мА</small></div><div class="measurement-scale anode-zones" role="img" aria-label="До 850 мА допустимый ток, от 850 до 900 мА предупреждение, выше 900 мА защита"></div><div class="measurement-range"><span>0</span><span>1000 мА</span></div><div class="measurement-detail"><span class="zone-normal">до 850</span> · <span class="zone-warning">&gt;850–900</span> · <span class="zone-danger">защита &gt; 900 мА</span></div></article>
+      <article class="measurement-card"><div class="measurement-name">Ток второй сетки <span>IG2</span></div><div class="measurement-value"><span id="measure-screen">—</span> <small>мА</small></div><div class="measurement-scale screen-zones" role="img" aria-label="До 55 мА допустимый ток, от 55 до 70 мА предупреждение, от 70 мА защита"></div><div class="measurement-range"><span>0</span><span>80 мА</span></div><div class="measurement-detail"><span class="zone-normal">до 55</span> · <span class="zone-warning">&gt;55–&lt;70</span> · <span class="zone-danger">защита ≥ 70 мА</span><br>С вычетом холостого тока</div></article>
+      <article class="measurement-card"><div class="measurement-name">Ток первой сетки <span>IG1</span></div><div class="measurement-value"><span id="measure-grid">—</span> <small>мА</small></div><div class="measurement-scale bipolar" aria-hidden="true"></div><div class="measurement-range"><span>−1 мА</span><span>0</span><span>+1 мА</span></div><div class="measurement-detail">Измерение без защиты</div></article>
+      <article class="measurement-card"><div class="measurement-name">Выходная мощность <span>RF</span></div><div class="measurement-value"><span id="measure-power">—</span> <small>% шкалы</small></div><div class="measurement-scale" aria-hidden="true"></div><div class="measurement-range"><span>0</span><span>100 %</span></div><div class="measurement-detail">Шкала мощности ожидает калибровки</div></article>
     </div>
-    <div class="measurement-status"><div class="measurement-status-text"><strong>Защита: состояние неизвестно</strong><span>Причина срабатывания: нет данных</span></div><button type="button" disabled>Сбросить защиту</button></div>
-    <div class="measurement-calibration"><div><strong>Холостой ток второй сетки</strong><span>Калибровка: нет данных</span></div><button type="button" disabled>Калибровать</button></div>
-    <p class="measurement-caption">Предварительный вид. Измерения и кнопки пока не подключены.</p>
+    <div class="measurement-status"><div class="measurement-status-text"><strong id="measurement-protection">Защита INA3221 не настроена</strong><span id="measurement-reason">Состояние CRITICAL неизвестно</span></div><button type="button" id="measurement-reset" disabled>Сбросить защиту</button></div>
+    <div class="measurement-devices"><span id="measurement-ina3221">INA3221: нет данных</span><span id="measurement-ina226">INA226: нет данных</span></div>
+    <details class="measurement-settings"><summary>Коррекция измерений</summary>
+      <p class="measurement-caption">Поправки прибавляются к измеренным значениям. Холостой ток второй сетки вычитается после поправки; пустое поле означает, что он не задан.</p>
+      <form id="measurement-form">
+        <div class="measurement-fields">
+          <label>Анод, мА<input id="offset-anode" type="number" step="any" required></label>
+          <label>Вторая сетка, мА<input id="offset-screen" type="number" step="any" required></label>
+          <label>Первая сетка, мА<input id="offset-grid" type="number" step="any" required></label>
+          <label>Указатель мощности, мкА<input id="offset-power" type="number" step="any" required></label>
+          <label>Холостой ток второй сетки, мА<input id="screen-idle" type="number" min="0" step="any"></label>
+        </div>
+        <div class="actions"><button type="submit" id="measurement-save" disabled>Сохранить поправки</button><span id="measurement-calibration-state" role="status">Нет данных</span></div>
+      </form>
+    </details>
+    <p class="measurement-caption">Внешняя аппаратная защёлка CRITICAL не подключена. Отображение и программная реакция требуют проверки на стенде.</p>
   </section>
 
 </div>

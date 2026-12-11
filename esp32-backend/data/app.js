@@ -1,4 +1,4 @@
-const API_VERSION = 14;  // должна совпадать с WWW_API_VERSION в прошивке
+const API_VERSION = 16;  // должна совпадать с WWW_API_VERSION в прошивке
 const TUNE_MAX = 2162;  // КПЕ и вариометр: 190° = 180° + 10° запас на проворот
 const MAX_FOR = {cap: TUNE_MAX, vario: TUNE_MAX};
 const STEPS = [-100, -10, -1, 1, 10, 100];
@@ -23,6 +23,8 @@ let tciSaving = false;
 let logTabOpen = false;
 let logsLoading = false;
 let loggingSaving = false;
+let measurementDirty = false;
+let measurementSaving = false;
 let controlSaving = false;
 let targetFrequency = 0;
 
@@ -175,6 +177,7 @@ function post(url) {
 function showError(e) {
   $('error').textContent = e instanceof TypeError ? 'нет связи с контроллером' : e.message;
   if (e instanceof TypeError) {
+    showMeasurements(null);
     chip('tci-link', 'bad', 'TCI: нет данных от контроллера');
     chip('tci-running', '', 'Трансивер: состояние неизвестно');
     $('tci-frequency').textContent = '—';
@@ -393,6 +396,81 @@ function freeze(box, off) {
   for (const el of box.querySelectorAll('button, input')) el.disabled = true;
 }
 
+const SENSOR_STATUS = {
+  not_configured: "не настроен", connecting: "подключение", ok: "связь есть",
+  i2c_nack: "нет ответа I²C", i2c_timeout: "тайм-аут I²C", i2c_error: "ошибка I²C",
+  i2c_short_read: "неполный ответ I²C", bus_init_error: "ошибка шины",
+  wrong_device: "неверная микросхема", config_mismatch: "ошибка настройки",
+  out_of_range: "измерение вне диапазона"
+};
+
+function showMeasurements(m) {
+  const known = m && m.configured;
+  const number = function (value, places) {
+    return typeof value === "number" && Number.isFinite(value) ? value.toFixed(places) : "—";
+  };
+  $("measure-anode").textContent = number(m && m.anodeMa, 1);
+  $("measure-grid").textContent = number(m && m.gridMa, 3);
+  $("measure-screen").textContent = number(m && m.screenMa, 1);
+  $("measure-power").textContent = number(m && m.powerUa, 1);
+  const status = known && m.ina226 === "ok" && m.ina3221 === "ok";
+  $("measurement-state").textContent = !known ? "Датчики не настроены" : status ? "Датчики отвечают" : "Ошибка датчика";
+  $("measurement-ina226").textContent = "INA226: " + (m ? SENSOR_STATUS[m.ina226] || m.ina226 : "нет данных");
+  $("measurement-ina3221").textContent = "INA3221: " + (m ? SENSOR_STATUS[m.ina3221] || m.ina3221 : "нет данных");
+  const causes = m ? m.criticalCauses : 0;
+  const messages = [];
+  if (causes & 0x200) messages.push("анод");
+  if (causes & 0x100) messages.push("вторая сетка");
+  if (causes & 0x80) messages.push("канал мощности");
+  if (m && m.criticalUnknown) messages.push("причина не определена");
+  $("measurement-protection").textContent = state && state.protectLatched ? "Защита сработала" :
+    !m || !m.anodeLimitSet ? "Порог INA3221 не настроен" :
+    m.screenLimitSet ? "Пороги INA3221 заданы" : "Порог второй сетки не задан";
+  $("measurement-reason").textContent = messages.length ? "Причина: " + messages.join(", ") :
+    "Линия CRITICAL и внешняя защёлка не проверены";
+  $("measurement-reset").disabled = !state || !state.protectLatched;
+  $("measurement-save").disabled = !m || measurementSaving;
+  if (m && !measurementDirty && !measurementSaving) {
+    $("offset-anode").value = m.anodeOffset;
+    $("offset-screen").value = m.screenOffset;
+    $("offset-grid").value = m.gridOffset;
+    $("offset-power").value = m.powerOffset;
+    $("screen-idle").value = m.screenIdle === null ? "" : m.screenIdle;
+    $("measurement-calibration-state").textContent = m.screenCalibrated ? "Холостой ток задан" : "Холостой ток не задан";
+  }
+}
+
+function measurementFormChanged() { measurementDirty = true; }
+async function saveMeasurements(event) {
+  event.preventDefault();
+  if (measurementSaving) return;
+  measurementSaving = true;
+  $("measurement-save").disabled = true;
+  $("measurement-calibration-state").textContent = "Сохранение...";
+  const data = new URLSearchParams();
+  data.set("anode", $("offset-anode").value);
+  data.set("screen", $("offset-screen").value);
+  data.set("grid", $("offset-grid").value);
+  data.set("power", $("offset-power").value);
+  data.set("idle", $("screen-idle").value);
+  try {
+    const result = await post("/api/measurements/calibration?" + data.toString());
+    measurementDirty = false;
+    measurementSaving = false;
+    showState(result);
+    $("measurement-calibration-state").textContent = "Сохранено; пороги настраиваются";
+  } catch (error) {
+    $("measurement-calibration-state").textContent = error instanceof TypeError ? "Нет связи с контроллером" : error.message;
+  } finally {
+    measurementSaving = false;
+    $("measurement-save").disabled = !state || !state.measurements;
+  }
+}
+function resetMeasurementProtection() { command("/api/protection/reset"); }
+$("measurement-form").addEventListener("input", measurementFormChanged);
+$("measurement-form").addEventListener("submit", saveMeasurements);
+$("measurement-reset").addEventListener("click", resetMeasurementProtection);
+
 function showState(s) {
   // при смене частоты переходим на её диапазон
   const freqChanged = !state || state.freq !== s.freq;
@@ -405,6 +483,7 @@ function showState(s) {
   showTci(s);
   showLogging(s);
   showControl(s);
+  showMeasurements(s.measurements);
   showBand(freqChanged && s.freq in bandOf ? bandOf[s.freq] : shownBand);
   $('freq').textContent = s.freq || '-';
   $('cap').textContent = pos(s.cap);
