@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Host tests of production stage-04 functions with hardware boundary mocks."""
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+INO = ROOT / "esp32-backend/esp32-backend.ino"
+SWITCH = ROOT / "esp32-backend/SwitchControl.inc"
+
+def extract_function(source, name):
+    match = re.search(r"(?m)^\s*(?:bool|void|int|const char\s*\*)\s*" +
+                      re.escape(name) + r"\s*\([^;]*?\)\s*\{", source)
+    if not match:
+        raise RuntimeError("missing production function: " + name)
+    opening = source.find("{", match.start(), match.end())
+    depth, state, i = 0, "code", opening
+    while i < len(source):
+        ch, nxt = source[i], source[i + 1] if i + 1 < len(source) else ""
+        if state == "code":
+            if ch == chr(34): state = "string"
+            elif ch == chr(39): state = "char"
+            elif ch == "/" and nxt == "/": state = "line"
+            elif ch == "/" and nxt == "*": state = "block"; i += 1
+            elif ch == "{": depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return source[match.start():i + 1]
+        elif state == "string":
+            if ch == chr(92): i += 1
+            elif ch == chr(34): state = "code"
+        elif state == "char":
+            if ch == chr(92): i += 1
+            elif ch == chr(39): state = "code"
+        elif state == "line":
+            if ch == "\n": state = "code"
+        elif state == "block":
+            if ch == "*" and nxt == "/": state = "code"; i += 1
+        i += 1
+    raise RuntimeError("unclosed production function: " + name)
+
+ino = INO.read_text(encoding="utf-8")
+switch = SWITCH.read_text(encoding="utf-8")
+names = ["startRetune", "retuneServos", "updateCriticalProtection",
+         "pttBlockReason", "updatePtt", "setAmpState", "ampPowerOff", "coolingSeconds"]
+functions = [extract_function(ino, n) for n in names]
+functions += [extract_function(switch, "enqueueSwitchCommand"),
+              extract_function(switch, "cancelSwitchQueue")]
+
+prefix = r"""
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+using std::string;
+const int LOW=0, HIGH=1;
+const uint8_t PROTECTION_CAUSE_CRITICAL_GPIO=1, PROTECTION_CAUSE_EXTERNAL_GPIO=2;
+const uint16_t PROTECTION_CAUSE_GPIO16=1u<<14, PROTECTION_CAUSE_GPIO43=1u<<15;
+volatile uint8_t protectionIsrReasons=0, pendingProtectionIsrReasons=0;
+bool criticalUnknown=false; uint16_t criticalCauses=0;
+const int TUNE_POS_MAX=2162, RELAY_PTT_AVAILABLE_PIN=15, RELAY_3000V_TO_TUBE_PIN=42;
+const int RELAY_220V_TO_ANOD_PIN=41, RELAY_LF_BOOST_PIN=40, RELAY_POWER_PIN=39;
+const int RELAY_SOFTSTART_PIN=38, SWITCH_QUEUE_CAPACITY=16, PTT_RELEASE_MS=30;
+const uint32_t COOLDOWN_MS=240000;
+const int INA_CRITICAL_PIN=16, INPUT_PROTECTION_PIN=43;
+uint32_t mockNow=100;
+uint32_t millis() { return mockNow; }
+int constrain(int value,int low,int high) { return value<low?low:(value>high?high:value); }
+int pinLevel[64] = {};
+int digitalRead(int pin) { return pinLevel[pin]; }
+struct PortMux { int dummy; } protectionMux;
+#define portENTER_CRITICAL(m) ((void)(m))
+#define portEXIT_CRITICAL(m) ((void)(m))
+enum class ControlMode { Manual, Automatic };
+ControlMode controlMode=ControlMode::Manual;
+enum AmpState { AMP_OFF, AMP_SOFTSTART, AMP_WARMUP, AMP_READY, AMP_COOLING };
+AmpState ampState=AMP_READY;
+uint32_t ampStateSince=0;
+struct Retune { int id; const char *name; bool moving=false; bool failed=false; int target=0; };
+Retune capRetune{1,"cap"}, varioRetune{2,"vario"};
+int currentCap=0, currentVario=0;
+uint32_t retuneStart=0, lastRetuneCheck=0;
+struct ServoCall { int id; int target; };
+std::vector<ServoCall> servoCalls;
+void setServoPosition(int id,int target) { servoCalls.push_back({id,target}); }
+uint32_t pttOffSince=0;
+bool relayPttAvailable=true, relayHv=true, relayAnodePsu=true, relayPower=true;
+bool relaySoftstart=true, lfBoost=true, protectionLatched=false;
+bool switchShutdownReturnPending=false, switchHomePending=false, ampStartPending=false;
+int switchQueueCount=0;
+enum SwitchCommandType { SWITCH_CMD_POSITION, SWITCH_CMD_HOME, SWITCH_CMD_ZERO, SWITCH_CMD_NEXT, SWITCH_CMD_PREVIOUS };
+struct SwitchCommand { SwitchCommandType type; int position; };
+SwitchCommand switchQueue[SWITCH_QUEUE_CAPACITY];
+void appLogPrintf(const char *, ...) {}
+bool automaticBlockIsActive=false;
+const char *automaticBlockReason() { return automaticBlockIsActive ? "automatic block" : nullptr; }
+int servoCapPos=500, servoVarioPos=600, servoSwitchPos=100;
+bool capFailed=false, varioFailed=false, lfSwitching=false;
+int currentSwitch=1;
+bool switchHomeFailed=false, switchHomeSearching=false, switchHomeChecking=false;
+bool switchMoving=false, switchHomeKnown=true, switchFailed=false;
+struct MockMeasurements {
+  uint16_t flags=0;
+  uint16_t takeCriticalFlags() { uint16_t result=flags; flags=0; return result; }
+  bool configured() const { return true; }
+  bool readCriticalFlags() { return true; }
+} measurements;
+bool setRelay(int pin,bool on) {
+  if (pin==RELAY_PTT_AVAILABLE_PIN) relayPttAvailable=on;
+  if (pin==RELAY_3000V_TO_TUBE_PIN) relayHv=on;
+  if (pin==RELAY_220V_TO_ANOD_PIN) relayAnodePsu=on;
+  if (pin==RELAY_LF_BOOST_PIN) lfBoost=on;
+  if (pin==RELAY_POWER_PIN) relayPower=on;
+  if (pin==RELAY_SOFTSTART_PIN) relaySoftstart=on;
+  return on;
+}
+void updatePtt();
+void cancelSwitchQueue(const char *reason);
+void setPin(int pin,int level) { pinLevel[pin]=level; }
+"""
+tests = r"""
+static void resetHarness() {
+  mockNow=100; pinLevel[INA_CRITICAL_PIN]=HIGH; pinLevel[INPUT_PROTECTION_PIN]=HIGH;
+  protectionLatched=false; protectionIsrReasons=0; pendingProtectionIsrReasons=0; criticalUnknown=false; criticalCauses=0; ampStartPending=false; relayPttAvailable=true; relayHv=true; relayAnodePsu=true;
+  ampState=AMP_READY; ampStateSince=0; relayPower=true; relaySoftstart=true; lfBoost=true;
+  capRetune.moving=false; capRetune.failed=false; varioRetune.moving=false; varioRetune.failed=false;
+  servoCalls.clear(); switchQueueCount=0; switchHomePending=false; switchShutdownReturnPending=false;
+  measurements.flags=0; pttOffSince=0;
+}
+static void tripProtection() {
+  pinLevel[INPUT_PROTECTION_PIN]=0;
+  updateCriticalProtection();
+}
+static void testProtectionDoesNotStopCapAndVarioMotion() {
+  resetHarness();
+  retuneServos(111,222);
+  assert(capRetune.moving && varioRetune.moving);
+  assert(capRetune.target==111 && varioRetune.target==222);
+  assert(servoCalls.size()==2);
+  tripProtection();
+  assert(protectionLatched && !relayPttAvailable && !relayHv);
+  assert(capRetune.moving && varioRetune.moving);
+  assert(capRetune.target==111 && varioRetune.target==222);
+  assert(servoCalls.size()==2);
+  assert(pttBlockReason()!=nullptr);
+}
+static void testProtectionDoesNotRejectOrCancelQueue() {
+  resetHarness();
+  tripProtection();
+  assert(enqueueSwitchCommand(SWITCH_CMD_POSITION,3));
+  assert(switchQueueCount==1 && switchQueue[0].type==SWITCH_CMD_POSITION &&
+         switchQueue[0].position==3);
+  assert(!relayPttAvailable && !relayHv);
+  assert(enqueueSwitchCommand(SWITCH_CMD_NEXT,0));
+  assert(switchQueueCount==2);
+  assert(switchQueue[1].type==SWITCH_CMD_NEXT);
+}
+static void testProtectionAndShutdownSequence() {
+  resetHarness();
+  assert(enqueueSwitchCommand(SWITCH_CMD_NEXT,0));
+  tripProtection();
+  mockNow=500;
+  ampPowerOff();
+  assert(ampState==AMP_COOLING && ampStateSince==500);
+  assert(!relayPttAvailable && !relayHv && !relayAnodePsu && !lfBoost);
+  assert(switchQueueCount==0 && switchShutdownReturnPending);
+  assert(coolingSeconds()==240);
+  mockNow=500+239000;
+  assert(coolingSeconds()==1);
+  mockNow=500+240000;
+  assert(coolingSeconds()==0);
+  assert(switchShutdownReturnPending);
+}
+int main() {
+  testProtectionDoesNotStopCapAndVarioMotion();
+  testProtectionDoesNotRejectOrCancelQueue();
+  testProtectionAndShutdownSequence();
+  std::puts("Stage 04 dynamic production-function tests passed");
+}
+"""
+with tempfile.TemporaryDirectory(prefix="stage04-") as temp_dir:
+    cpp = Path(temp_dir) / "stage04_test.cpp"
+    binary = Path(temp_dir) / "stage04_test"
+    cpp.write_text(prefix + "\n\n" + "\n\n".join(functions) + "\n\n" + tests,
+                   encoding="utf-8")
+    subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                    str(cpp), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
