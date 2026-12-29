@@ -1,0 +1,86 @@
+from pathlib import Path
+import re,subprocess,tempfile
+root=Path(__file__).resolve().parent.parent
+s=(root/'esp32-backend/esp32-backend.ino').read_text()
+m=re.search(r'(?m)^\s*void\s+handleProtectionReset\s*\([^;]*?\)\s*\{',s)
+start=s.find('{',m.start(),m.end()); d=0; state='c'; i=start
+while i<len(s):
+ c=s[i]; n=s[i+1] if i+1<len(s) else ''
+ if state=='c':
+  if c=='"': state='s'
+  elif c=="'": state='q'
+  elif c=='/' and n=='/': state='l'
+  elif c=='/' and n=='*': state='b'; i+=1
+  elif c=='{': d+=1
+  elif c=='}':
+   d-=1
+   if d==0: fn=s[m.start():i+1]; break
+ elif state in ('s','q'):
+  if c=='\\': i+=1
+  elif (state=='s' and c=='"') or (state=='q' and c=="'"): state='c'
+ elif state=='l' and c=='\n': state='c'
+ elif state=='b' and c=='*' and n=='/': state='c'; i+=1
+ i+=1
+pre=r"""
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#define BIT(x) (1u<<(x))
+#define LOW 0
+#define HIGH 1
+struct Mux{}; Mux protectionMux;
+uint32_t protectionGeneration=3, nowMs=1000; volatile uint8_t pendingProtectionIsrReasons=0, protectionIsrReasons=1;
+bool protectionInterruptsReady=true,protectionLatched=true,criticalUnknown=false;
+struct Input{bool active=false;} protectionInput;
+uint16_t criticalCauses=1; const uint16_t PROTECTION_CAUSE_GPIO43=2;
+int protectionInterruptCore=0, core=0, level16=HIGH,level43=HIGH;
+const int INPUT_PROTECTION_PIN=43,INPUT_ACTIVE_LEVEL=LOW,INA_CRITICAL_PIN=16,RELAY_3000V_TO_TUBE_PIN=42,RELAY_PTT_AVAILABLE_PIN=15;
+struct G{uint32_t status=0,in=~0u;struct{uint32_t val=0,in1=~0u;}status1; struct{uint32_t val=~0u;}in1;}GPIO;
+enum AmpState{AMP_OFF,AMP_SOFTSTART,AMP_WARMUP,AMP_READY,AMP_COOLING}; AmpState ampState=AMP_READY;
+bool relayHv=false,relayPttAvailable=false; int errors=0,on=0,lastStatus=0,enterCount=0,injectEnter=0; bool injectOnRestore=false; const char*lastError=0;
+void sendError(int status,const char*x){errors++;lastStatus=status;lastError=x;} void sendState(){} void appLogPrintf(const char*,...){}
+int xPortGetCoreID(){return core;} uint32_t millis(){return nowMs;} int digitalRead(int p){return p==16?level16:level43;}
+struct MeasurementValue{float value;bool valid;uint32_t sampledAt;};
+struct Meas{MeasurementValue a{100,true,1000},s{10,true,1000};bool ar=true,sr=true;
+ MeasurementValue anode()const{return a;} MeasurementValue screenRaw()const{return s;}
+ bool anodeLimitReady()const{return ar;}bool screenLimitReady()const{return sr;}} measurements;
+struct Cal{float anodeOffset=0,screenOffset=0,screenIdle=0;uint32_t idleValid=1;}measurementCalibration;
+void portENTER_CRITICAL(Mux*){++enterCount;if(enterCount==injectEnter){++protectionGeneration;pendingProtectionIsrReasons=2;}} void portEXIT_CRITICAL(Mux*){}
+bool setRelay(int p,bool v){if(p==42&&v){on++;if(injectOnRestore){++protectionGeneration;pendingProtectionIsrReasons=2;GPIO.status1.val|=BIT(11);injectOnRestore=false;}}if(p==15)relayPttAvailable=v;return true;}
+void updatePtt(){setRelay(15,true);}
+"""
+tests=r"""
+void reset(){protectionInterruptsReady=true;protectionLatched=true;criticalUnknown=false;protectionInput.active=false;
+ protectionGeneration=3;pendingProtectionIsrReasons=0;protectionIsrReasons=1;criticalCauses=1;
+ level16=level43=HIGH;core=protectionInterruptCore=0;nowMs=1000;GPIO=G{};ampState=AMP_READY;relayHv=false;on=errors=lastStatus=enterCount=injectEnter=0;injectOnRestore=false;
+ measurements.a={100,true,1000};measurements.s={10,true,1000};measurements.ar=measurements.sr=true;measurementCalibration={0,0,0,1};}
+void reject(){handleProtectionReset();assert(errors==1&&protectionLatched&&on==0);}
+int main(){
+ reset();measurements.a.sampledAt=500;measurements.s.sampledAt=500;handleProtectionReset();assert(!protectionLatched&&relayHv);
+ reset();measurements.a.sampledAt=499;reject();
+ reset();measurements.s.sampledAt=499;reject();
+ reset();measurements.a.valid=false;reject();reset();measurements.ar=false;reject();
+ reset();measurements.s.valid=false;reject();reset();measurements.sr=false;reject();
+ reset();measurementCalibration.idleValid=0;measurements.s.valid=false;measurements.sr=false;handleProtectionReset();assert(!protectionLatched);
+ reset();measurements.a.value=900;measurements.s.value=69.999f;handleProtectionReset();assert(!protectionLatched);
+ reset();measurements.a.value=900.01f;reject();
+ reset();measurements.s.value=80;reject();
+ reset();level16=LOW;reject();reset();level43=LOW;reject();reset();protectionInput.active=true;reject();
+ reset();pendingProtectionIsrReasons=1;reject();reset();core=1;reject();
+ reset();ampState=AMP_WARMUP;handleProtectionReset();assert(!protectionLatched&&!relayHv&&on==0);
+ reset();criticalCauses=2;measurementCalibration.idleValid=0;measurements.ar=false;measurements.a.valid=false;
+ handleProtectionReset();assert(!protectionLatched&&errors==0);
+ reset();injectEnter=2;handleProtectionReset();
+ assert(errors==1&&lastStatus==409&&protectionLatched&&criticalCauses==1&&pendingProtectionIsrReasons==2&&on==0);
+ reset();injectOnRestore=true;handleProtectionReset();
+ assert(errors==1&&lastStatus==409&&protectionLatched&&!relayHv&&relayPttAvailable==false);
+ assert(pendingProtectionIsrReasons==2&&GPIO.status1.val==BIT(11)&&on==1);
+ puts("Stage 05 reset checks passed, including pre-clear and post-restore event races");
+}
+"""
+with tempfile.TemporaryDirectory(prefix='stage05-') as directory:
+ f=Path(directory)/'stage05.cpp'
+ binary=Path(directory)/'stage05'
+ f.write_text(pre+fn+'\n'+tests)
+ subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror',str(f),'-o',str(binary)],check=True)
+ subprocess.run([str(binary)],check=True)

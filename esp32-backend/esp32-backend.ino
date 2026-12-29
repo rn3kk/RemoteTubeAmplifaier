@@ -1809,7 +1809,7 @@ void handleProtectionReset() {
     sendError(409, "сигнал защиты ещё активен");
     return;
   }
-  if (criticalCauses || criticalUnknown) {
+  if ((criticalCauses & ~PROTECTION_CAUSE_GPIO43) != 0 || criticalUnknown) {
     const MeasurementValue anode = measurements.anode();
     const MeasurementValue screen = measurements.screenRaw();
     const uint32_t now = millis();
@@ -1844,8 +1844,25 @@ void handleProtectionReset() {
   if (ampState == AMP_READY) {
     relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, true);
   }
-  appLogPrintf("amp: protection reset");
   updatePtt();
+  portENTER_CRITICAL(&protectionMux);
+  const bool newEvent = protectionGeneration != resetGeneration ||
+    pendingProtectionIsrReasons != 0 || protectionIsrReasons != 0 ||
+    (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
+    (GPIO.status1.val & BIT(INPUT_PROTECTION_PIN - 32)) != 0 ||
+    (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0 ||
+    (GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0;
+  portEXIT_CRITICAL(&protectionMux);
+  if (newEvent) {
+    protectionLatched = true;
+    relayHv = false;
+    relayPttAvailable = false;
+    setRelay(RELAY_3000V_TO_TUBE_PIN, false);
+    setRelay(RELAY_PTT_AVAILABLE_PIN, false);
+    sendError(409, "новое событие защиты во время сброса");
+    return;
+  }
+  appLogPrintf("amp: protection reset");
   sendState();
 }
 
