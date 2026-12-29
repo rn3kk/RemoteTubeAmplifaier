@@ -16,15 +16,21 @@ function button(parent, label, action) {
 }
 const compactNames={anode:'Анод',screen:'Сетка 2',grid:'Сетка 1',power:'Мощность'};
 for (const [key,name,unit,min,max] of instruments) {
-  el('meters').insertAdjacentHTML('beforeend', '<article class="meter"><b class="meter-name"><span class="meter-full">'+name+'</span><span class="meter-short">'+compactNames[key]+'</span></b><div class="track track-'+key+'"><i id="'+key+'Bar"></i></div><output class="reading"><span id="'+key+'">—</span><em>'+unit+'</em></output></article>');
+  const zeroMark=key==='grid'?'<b class="zero-mark" id="gridZero" hidden></b>':'';
+  el('meters').insertAdjacentHTML('beforeend', '<article class="meter"><b class="meter-name"><span class="meter-full">'+name+'</span><span class="meter-short">'+compactNames[key]+'</span></b><div class="track track-'+key+'"><i id="'+key+'Bar"></i>'+zeroMark+'</div><output class="reading"><span id="'+key+'">—</span><em>'+unit+'</em></output></article>');
 }
+let currentTab = 0;
 function tab(index) {
+  const previous = currentTab;
+  currentTab = index;
   el('work').hidden = index !== 1;
   el('service').hidden = index !== 2;
   el('diagnostics').hidden = index !== 3;
   el('logs').hidden = index !== 4;
   for (const [i,b] of [...document.querySelectorAll('nav button')].entries())
     b.classList.toggle('selected',i === index);
+  if(index===1 && previous!==1) request('mode?tuning=1');
+  else if(previous===1 && index!==1) request('mode?tuning=0');
 }
 for (const [i,title] of ['Работа','Настройка','Сервис','Диагностика','Журнал'].entries())
   button(document.querySelector('nav'),title,function(){tab(i);});
@@ -50,10 +56,6 @@ el('ig2Calibrate').onclick = function(){
   if(confirm('Подтвердите, что ВЧ на входе отсутствует. Во время калибровки PTT будет имитирован.')) request('ig2/calibrate?confirm=1');
 };
 el('ig2Cancel').onclick = function(){request('ig2/cancel');};
-el('tciTuningEnabled').onchange = function(){
-  const value=Number(this.checked);
-  request('mode?tuning='+value);
-};
 function validTciHost(host) {
   const parts=host.split('.');
   if(parts.length!==4) return false;
@@ -67,13 +69,17 @@ el('tciSave').onclick = function(){
   const host=el('tciHost').value.trim();
   const port=Number(el('tciPort').value);
   const enabled=el('tciEnabled').checked;
+  const changed=!state||!state.tci||host!==state.tci.host||port!==state.tci.port||enabled!==state.tci.enabled;
   if((enabled && !validTciHost(host)) || !Number.isInteger(port) || port<1 || port>65535 || (!enabled && host && !validTciHost(host))) {
     el('message').textContent='Введите канонический IPv4-адрес и порт от 1 до 65535.';
     return;
   }
-  request('tci?host='+encodeURIComponent(host)+'&port='+port+'&enabled='+Number(enabled),function(){tciConfigDirty=false;});
+  request('tci?host='+encodeURIComponent(host)+'&port='+port+'&enabled='+Number(enabled),function(){
+    tciConfigDirty=false;
+    el('tciMessage').textContent='Настройки сохранены.';
+    if(enabled&&changed) request('tci/link?up=1');
+  });
 };
-el('tciConnect').onclick = function(){request('tci/link?up=1');};
 el('tciDrop').onclick = function(){request('tci/link?up=0');};
 el('tciRestore').onclick = function(){request('tci/link?up=1');};
 for(const b of document.querySelectorAll('.tci-frequency')) b.onclick=function(){request('tci/frequency?freq='+this.dataset.freq);};
@@ -111,24 +117,23 @@ function render(s) {
   el('status').textContent = (s.protectLatched?'Защита · ':'')+names[s.amp]+(s.remaining?' '+timer:'');
   el('control-manual').classList.toggle('selected',s.control==='manual');
   el('control-auto').classList.toggle('selected',s.control==='auto');
-  el('tciTuningEnabled').checked=s.tuningEnabled;
   if(!tciConfigDirty) {
     el('tciEnabled').checked=s.tci.enabled;
     el('tciHost').value=s.tci.host;
     el('tciPort').value=s.tci.port;
   }
   el('tciStatus').textContent=s.tci.link&&s.tci.running?'подключена':'отключена';
+  el('tciSetupStatus').textContent=s.tci.link&&s.tci.running?'подключена':'отключена';
   el('tciIndicator').textContent=s.control!=='auto'?'Вручную':(!s.tci.link||!s.tci.running?'Авто TCI · нет связи':(s.tci.fresh?'Авто TCI · связь есть':'Авто TCI · ожидает частоту'));
   el('tciIndicator').classList.toggle('connected',s.control==='auto'&&s.tci.link&&s.tci.running&&s.tci.fresh);
   el('tciIndicator').classList.toggle('disconnected',s.control==='auto'&&(!s.tci.link||!s.tci.running||!s.tci.fresh));
   el('control-manual').disabled=s.ig2.active;
   el('control-auto').disabled=s.ig2.active;
   el('tciSave').disabled=locked||!!s.tx;
-  el('tciConnect').disabled=locked||!s.tuningEnabled||!s.tci.enabled||!!s.tx;
-  el('tciRestore').disabled=locked||!s.tuningEnabled||!s.tci.enabled||!!s.tx;
-  el('tciDrop').disabled=locked||!s.tci.link;
+  el('tciRestore').disabled=!s.tci.enabled||!!s.tx;
+  el('tciDrop').disabled=!s.tci.link;
   for(const b of document.querySelectorAll('.tci-frequency'))
-    b.disabled=locked||!!s.tx||s.control!=='auto'||!s.tuningEnabled||!s.tci.enabled||!s.tci.link||!s.tci.running;
+    b.disabled=!s.tci.enabled||!s.tci.link||!s.tci.running;
   el('freq').textContent = (s.freq/1000).toFixed(3)+' МГц';
   el('powerButton').textContent = s.amp==='off'?'Включить':'Выключить';
   el('powerButton').disabled = s.amp==='cooling';
@@ -146,15 +151,23 @@ function render(s) {
   el('reset').disabled = s.causeActive;
   for (const [k,name,unit,min,max,warn,danger] of instruments) {
     const value=s[k];
-    el(k).textContent=value===null?'—':value.toFixed(k==='grid'?2:0);
+    const decimals=k==='grid'?2:(k==='screen'?1:0);
+    const display=el(k);
+    display.textContent=value===null?'—':value.toFixed(decimals);
+    display.style.color=value!==null&&(value>danger||(k==='screen'&&value>=danger))?'#ff8277':value!==null&&value>warn?'#efbf70':'';
     const bar=el(k+'Bar');
     const pct=value===null?0:Math.max(0,Math.min(100,100*(value-min)/(max-min)));
     const midpoint=(min<0&&max>0)?100*(0-min)/(max-min):0;
-    const start=min<0&&max>0?Math.min(pct,midpoint):0;
-    const width=min<0&&max>0?Math.abs(pct-midpoint):pct;
-    bar.style.left=start+'%';
-    bar.style.width=value===null?'0%':width+'%';
-    bar.style.background=value!==null&&value>=danger?'#ff8277':value!==null&&value>=warn?'#efbf70':'#57e1bd';
+    if(value===null) {
+      bar.style.clipPath='inset(0 100% 0 0)';
+    } else if(min<0&&max>0&&pct<midpoint) {
+      bar.style.clipPath='inset(0 50% 0 '+pct+'%)';
+    } else if(min<0&&max>0) {
+      bar.style.clipPath='inset(0 '+(100-pct)+'% 0 50%)';
+    } else {
+      bar.style.clipPath='inset(0 '+(100-pct)+'% 0 0)';
+    }
+    if(k==='grid') el('gridZero').hidden=value===null;
   }
   for (const k of ['cap','vario']) if (!el(k).matches(':active')) {
     el(k).value=s[k];
@@ -167,11 +180,12 @@ function render(s) {
     b.classList.toggle('selected',+b.textContent===s.freq);
     b.classList.toggle('saved',s.saved.includes(+b.textContent));
   }
-  for (const b of document.querySelectorAll('#tune button,#tune input,#cells button,#scan,#home,#tciTuningEnabled,#tciEnabled,#tciHost,#tciPort')) b.disabled=locked;
+  for (const b of document.querySelectorAll('#tune button,#tune input,#cells button,#scan,#home,#tciEnabled,#tciHost,#tciPort')) b.disabled=locked;
+  el('tciSave').disabled=!!s.tx||s.ig2.active;
   for(const b of document.querySelectorAll('.tci-frequency'))
-    b.disabled=locked||!!s.tx||s.control!=='auto'||!s.tuningEnabled||!s.tci.enabled||!s.tci.link||!s.tci.running;
+    b.disabled=!s.tci.enabled||!s.tci.link||!s.tci.running;
   if (s.tx) {
-    for (const b of document.querySelectorAll('#cells button,#sw button,#lf,#scan,#home,#tciTuningEnabled,#tciEnabled,#tciHost,#tciPort,#tciSave,#tciConnect,#tciRestore,.tci-frequency')) b.disabled=true;
+    for (const b of document.querySelectorAll('#cells button,#sw button,#lf,#scan,#home,#tciEnabled,#tciHost,#tciPort,#tciSave,#tciRestore')) b.disabled=true;
   }
   el('ig2Calibrate').disabled=locked||!!s.tx||!s.pttAllowed&&s.ig2.calibrated;
   el('ig2Cancel').hidden=!s.ig2.active;
@@ -206,7 +220,8 @@ function request(path,onSuccess) {
       el('message').textContent='Нет связи с имитатором. Показания недоступны.';
       for(const [k] of instruments) {
         el(k).textContent='—';
-        el(k+'Bar').style.width='0';
+        el(k+'Bar').style.clipPath='inset(0 100% 0 0)';
+        if(k==='grid') el('gridZero').hidden=true;
       }
       el('tx').classList.remove('live');
       el('ptt').textContent='PTT неизвестен';

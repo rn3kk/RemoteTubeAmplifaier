@@ -130,8 +130,8 @@ class Amplifier:
         if self.tx:
             raise Blocked("Сначала завершите TX")
         if self.control == "auto" and (
-            not self.tuning_enabled or not self.tci_enabled or
-            not self.tci_link or not self.tci_running or not self.tci_fresh
+            not self.tci_enabled or not self.tci_link or
+            not self.tci_running or not self.tci_fresh
         ):
             raise Blocked("Для калибровки отключите Авто TCI или восстановите связь")
         if self.power_value(now) != 0:
@@ -243,6 +243,20 @@ class Amplifier:
         signal = (1 + 0.018 * math.sin(now * 2)) / (1 + loss)
         return round(1250 * signal)
 
+    def apply_auto_tci_frequency(self, now):
+        if self.control != "auto" or not self.tci_enabled or not self.tci_link:
+            return
+        if not self.tci_running or not self.tci_fresh or self.tci_frequency is None:
+            return
+        if self.amp != "ready" or self.latched or self.tx or self.ig2_active:
+            return
+        freq = self.tci_frequency // 1000
+        if self.freq == freq:
+            return
+        self.freq = freq
+        self.tuning = self.saved.get(freq, preset(freq)).copy()
+        self.log(f"Авто TCI выбрал {freq} кГц")
+
     def tick(self):
         now = time.monotonic() + self.offset
         if self.amp == "warmup" and now >= self.deadline:
@@ -307,8 +321,8 @@ class Amplifier:
                 if not self.ig2_calibrated:
                     raise Blocked("Сначала выполните калибровку IG2")
                 if self.control == "auto" and (
-                    not self.tuning_enabled or not self.tci_enabled or
-                    not self.tci_link or not self.tci_running or not self.tci_fresh
+                    not self.tci_enabled or not self.tci_link or
+                    not self.tci_running or not self.tci_fresh
                 ):
                     raise Blocked("Авто TCI ожидает активную связь и свежую частоту")
                 self.tx = True
@@ -380,12 +394,7 @@ class Amplifier:
             if value not in ("0", "1"):
                 raise ValueError
             self.tuning_enabled = value == "1"
-            if not self.tuning_enabled:
-                self.tci_link = False
-                self.tci_running = None
-                self.tci_fresh = False
-                if self.control == "auto":
-                    self.stop_tx(now)
+            self.log("Режим настройки " + ("включён" if self.tuning_enabled else "выключен"))
             self.log("Управление TCI " + ("разрешено" if self.tuning_enabled else "запрещено"))
         elif path == "/api/tci":
             if not self.tuning_enabled:
@@ -404,47 +413,48 @@ class Amplifier:
                     raise ValueError
             elif enabled == "1":
                 raise ValueError
-            self.tci_host = host
-            self.tci_port = port
-            self.tci_enabled = enabled == "1"
-            self.tci_link = False
-            self.tci_running = None
-            self.tci_frequency = None
-            self.tci_modulation = None
-            self.tci_fresh = False
-            self.log("Настройки ExpertSDR сохранены; связь отключена")
+            next_enabled = enabled == "1"
+            changed = host != self.tci_host or port != self.tci_port or next_enabled != self.tci_enabled
+            if changed:
+                self.tci_host = host
+                self.tci_port = port
+                self.tci_enabled = next_enabled
+                self.tci_link = False
+                self.tci_running = None
+                self.tci_frequency = None
+                self.tci_modulation = None
+                self.tci_fresh = False
+                self.log("Настройки ExpertSDR сохранены; переподключение")
+            else:
+                self.log("Настройки ExpertSDR не изменились")
         elif path == "/api/tci/link":
-            if not self.tuning_enabled:
-                raise Blocked("Сначала разрешите управление TCI")
             value = params.get("up")
             if value not in ("0", "1"):
                 raise ValueError
             if value == "1" and not self.tci_enabled:
                 raise Blocked("ExpertSDR отключён в настройках")
+            already_connected = self.tci_link and self.tci_running
             self.tci_link = value == "1"
             self.tci_running = self.tci_link
-            self.tci_fresh = False
             if not self.tci_link:
+                self.tci_fresh = False
                 if self.control == "auto":
                     self.stop_tx(now)
                 self.tci_frequency = None
                 self.tci_modulation = None
+            elif not already_connected:
+                self.tci_fresh = False
             self.log("Связь ExpertSDR " + ("восстановлена" if self.tci_link else "потеряна"))
         elif path == "/api/tci/frequency":
-            if self.control != "auto":
-                raise Blocked("Автоматическое управление TCI выключено")
-            if not self.tuning_enabled or not self.tci_enabled or not self.tci_link or not self.tci_running:
+            if not self.tci_enabled or not self.tci_link or not self.tci_running:
                 raise Blocked("Нет активной связи ExpertSDR")
-            self.require_ready()
-            if self.tx:
-                raise Blocked("Настройка TCI заблокирована во время TX")
             hz = number(params, "freq", 1000000, 30000000)
             if hz % 1000:
                 raise ValueError
-            self.freq = hz // 1000
-            self.tuning = self.saved.get(self.freq, preset(self.freq)).copy()
             self.tci_frequency = hz
             self.tci_fresh = True
+            if self.control == "auto" and self.amp == "ready" and not self.latched and not self.tx:
+                self.apply_auto_tci_frequency(now)
             self.log(f"Частота TCI: {hz} Гц")
         elif path in ("/api/select", "/api/move", "/api/save", "/api/reset"):
             self.require_ready()
@@ -486,6 +496,7 @@ class Amplifier:
 
     def _state(self):
         now = self.tick()
+        self.apply_auto_tci_frequency(now)
         raw_ig2 = self.ig2_sample(now) if not self.ig2_active else self.ig2_raw_ma
         if self.ig2_fault:
             raw_ig2 = self.ig2_idle_ma + IG2_THRESHOLD_MA + 1
@@ -508,7 +519,7 @@ class Amplifier:
         corrected_ig2 = max(0.0, raw_ig2 - self.ig2_idle_ma) if self.ig2_calibrated else None
         tx_allowed = ready and self.ig2_calibrated and not self.ig2_active
         if self.control == "auto":
-            tx_allowed = tx_allowed and self.tuning_enabled and self.tci_enabled and self.tci_link and self.tci_running and self.tci_fresh
+            tx_allowed = tx_allowed and self.tci_enabled and self.tci_link and self.tci_running and self.tci_fresh
         if self.ig2_active:
             elapsed = max(0.0, time.monotonic() - self.ig2_started)
             progress = min(99, int(100 * elapsed / 4.0))
