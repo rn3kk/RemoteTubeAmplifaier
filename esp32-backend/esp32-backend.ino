@@ -18,6 +18,9 @@
 #include "SwitchLogic.h"
 #include "Measurements.h"
 #include <esp_system.h>
+#include <driver/gpio.h>
+#include <esp_intr_alloc.h>
+#include <soc/gpio_struct.h>
 
 // ---------- Настройки ----------
 // Адрес в обоих вариантах выдаётся по DHCP, свою точку доступа плата не поднимает
@@ -235,6 +238,12 @@ bool lfSwitching = false;        // переключение подстёжки,
 bool protectionLatched = false;  // защита сработала, PTT запрещён до сброса с веб-страницы
 uint16_t criticalCauses = 0;
 bool criticalUnknown = false;
+volatile uint8_t protectionIsrReasons = 0;
+volatile uint8_t pendingProtectionIsrReasons = 0;
+volatile uint32_t protectionGeneration = 0;
+bool protectionInterruptsReady = false;
+int protectionInterruptCore = -1;
+portMUX_TYPE protectionMux = portMUX_INITIALIZER_UNLOCKED;
 enum SwitchOperation { SWITCH_OP_IDLE, SWITCH_OP_HOME_ALIGN, SWITCH_OP_HOME_SCAN,
                        SWITCH_OP_HOME_CHECK, SWITCH_OP_MOVE, SWITCH_OP_ZERO };
 enum SwitchCommandType { SWITCH_CMD_POSITION, SWITCH_CMD_NEXT, SWITCH_CMD_PREVIOUS,
@@ -623,8 +632,116 @@ void moveServos(int cap, int vario) {
   currentVario = vario;
 }
 
-void setRelay(int pin, bool on) {
+const uint8_t PROTECTION_CAUSE_CRITICAL_GPIO = 0x01;
+const uint8_t PROTECTION_CAUSE_EXTERNAL_GPIO = 0x02;
+const uint16_t PROTECTION_CAUSE_GPIO16 = 1u << 14;
+const uint16_t PROTECTION_CAUSE_GPIO43 = 1u << 15;
+
+void IRAM_ATTR criticalProtectionISR(void *) {
+  portENTER_CRITICAL_ISR(&protectionMux);
+  GPIO.out_w1ts = BIT(RELAY_PTT_AVAILABLE_PIN);
+  GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
+  protectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
+  pendingProtectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
+  ++protectionGeneration;
+  portEXIT_CRITICAL_ISR(&protectionMux);
+}
+
+void IRAM_ATTR externalProtectionISR(void *) {
+  portENTER_CRITICAL_ISR(&protectionMux);
+  GPIO.out_w1ts = BIT(RELAY_PTT_AVAILABLE_PIN);
+  GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
+  protectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
+  pendingProtectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
+  ++protectionGeneration;
+  portEXIT_CRITICAL_ISR(&protectionMux);
+}
+
+bool initializeCriticalProtectionInterrupts() {
+  // GPIO ISR service вызывается на ядре, где он установлен. Сброс выполняется
+  // на том же ядре, чтобы ISR не мог находиться между очисткой статуса и вызовом.
+  protectionInterruptCore = xPortGetCoreID();
+  if ((GPIO.in & BIT(INA_CRITICAL_PIN)) == 0) {
+    protectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
+    pendingProtectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
+    ++protectionGeneration;
+  }
+  if ((GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0) {
+    protectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
+    pendingProtectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
+    ++protectionGeneration;
+  }
+  esp_err_t result = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+  if (result != ESP_OK) {
+    criticalUnknown = true;
+    protectionLatched = true;
+    return false;
+  }
+
+  result = gpio_set_intr_type((gpio_num_t)INA_CRITICAL_PIN, GPIO_INTR_NEGEDGE);
+  if (result == ESP_OK)
+    result = gpio_set_intr_type((gpio_num_t)INPUT_PROTECTION_PIN, GPIO_INTR_NEGEDGE);
+  if (result == ESP_OK)
+    result = gpio_isr_handler_add((gpio_num_t)INA_CRITICAL_PIN, criticalProtectionISR, nullptr);
+  if (result == ESP_OK)
+    result = gpio_isr_handler_add((gpio_num_t)INPUT_PROTECTION_PIN, externalProtectionISR, nullptr);
+  if (result != ESP_OK) {
+    gpio_isr_handler_remove((gpio_num_t)INA_CRITICAL_PIN);
+    gpio_isr_handler_remove((gpio_num_t)INPUT_PROTECTION_PIN);
+    gpio_intr_disable((gpio_num_t)INA_CRITICAL_PIN);
+    gpio_intr_disable((gpio_num_t)INPUT_PROTECTION_PIN);
+    criticalUnknown = true;
+    protectionLatched = true;
+    return false;
+  }
+
+  portENTER_CRITICAL(&protectionMux);
+  if ((GPIO.in & BIT(INA_CRITICAL_PIN)) == 0) {
+    protectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
+    pendingProtectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
+    ++protectionGeneration;
+    protectionLatched = true;
+  }
+  if ((GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0) {
+    protectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
+    pendingProtectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
+    ++protectionGeneration;
+    protectionLatched = true;
+  }
+  if (protectionIsrReasons != 0) {
+    GPIO.out_w1ts = BIT(RELAY_PTT_AVAILABLE_PIN);
+    GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
+  } else {
+    protectionLatched = false;
+  }
+  protectionInterruptsReady = true;
+  portEXIT_CRITICAL(&protectionMux);
+  return true;
+}
+
+static_assert(RELAY_ACTIVE_LEVEL == LOW && RELAY_PTT_AVAILABLE_PIN == 15 &&
+              RELAY_3000V_TO_TUBE_PIN == 42, "Protection GPIO polarity or pins changed");
+
+bool setRelay(int pin, bool on) {
+  if (on && (pin == RELAY_PTT_AVAILABLE_PIN || pin == RELAY_3000V_TO_TUBE_PIN)) {
+    portENTER_CRITICAL(&protectionMux);
+    const bool protectionActive = !protectionInterruptsReady || protectionLatched || protectionIsrReasons != 0 ||
+      (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
+      (GPIO.status1.val & BIT(INPUT_PROTECTION_PIN - 32)) != 0 ||
+      (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0 ||
+      (GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0;
+    if (pin == RELAY_PTT_AVAILABLE_PIN) {
+      if (protectionActive) GPIO.out_w1ts = BIT(RELAY_PTT_AVAILABLE_PIN);
+      else GPIO.out_w1tc = BIT(RELAY_PTT_AVAILABLE_PIN);
+    } else {
+      if (protectionActive) GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
+      else GPIO.out1_w1tc.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
+    }
+    portEXIT_CRITICAL(&protectionMux);
+    return !protectionActive;
+  }
   digitalWrite(pin, on ? RELAY_ACTIVE_LEVEL : !RELAY_ACTIVE_LEVEL);
+  return on;
 }
 
 void updateInput(Input &in) {
@@ -707,32 +824,40 @@ const char *pttBlockReason() {
 void updatePtt() {
   const bool allowed = pttBlockReason() == nullptr;
   if (allowed != relayPttAvailable) {
-    relayPttAvailable = allowed;
-    if (!allowed)
+    relayPttAvailable = setRelay(RELAY_PTT_AVAILABLE_PIN, allowed);
+    if (!relayPttAvailable)
       pttOffSince = millis();
-    setRelay(RELAY_PTT_AVAILABLE_PIN, allowed);
-    appLogPrintf("PTT available relay %s", allowed ? "on" : "off");
+    appLogPrintf("PTT available relay %s", relayPttAvailable ? "on" : "off");
   }
 }
 
 // CRITICAL читается раньше опроса датчиков: сначала снимаем разрешения,
 // только потом читаем флаги, которые INA3221 сбрасывает при чтении.
 void updateCriticalProtection() {
-  const bool active = digitalRead(INA_CRITICAL_PIN) == LOW;
+  portENTER_CRITICAL(&protectionMux);
+  const uint8_t isrReasons = protectionIsrReasons;
+  const uint8_t newIsrReasons = pendingProtectionIsrReasons;
+  pendingProtectionIsrReasons = 0;
+  portEXIT_CRITICAL(&protectionMux);
+  const bool active = digitalRead(INA_CRITICAL_PIN) == LOW ||
+                      digitalRead(INPUT_PROTECTION_PIN) == LOW || isrReasons != 0;
   uint16_t causes = measurements.takeCriticalFlags();
   if (!active && causes == 0) return;
   protectionLatched = true;
   updatePtt();
-  if (relayHv) {
-    relayHv = false;
-    setRelay(RELAY_3000V_TO_TUBE_PIN, false);
-  }
-  if (active && measurements.configured()) {
-    measurements.readCriticalFlags();
+  relayHv = false;
+  setRelay(RELAY_3000V_TO_TUBE_PIN, false);
+  if (isrReasons & PROTECTION_CAUSE_CRITICAL_GPIO)
+    causes |= PROTECTION_CAUSE_GPIO16;
+  if (isrReasons & PROTECTION_CAUSE_EXTERNAL_GPIO)
+    causes |= PROTECTION_CAUSE_GPIO43;
+  if (newIsrReasons & PROTECTION_CAUSE_CRITICAL_GPIO) {
+    if (!measurements.configured() || !measurements.readCriticalFlags())
+      criticalUnknown = true;
     causes |= measurements.takeCriticalFlags();
   }
   criticalCauses |= causes;
-  if (causes == 0) criticalUnknown = true;
+  if (active && causes == 0) criticalUnknown = true;
 }
 
 // Начинает перестройку привода КПЕ или вариометра. Движение этих приводов не блокирует PTT.
@@ -967,8 +1092,7 @@ void updateAmp() {
       protectionLatched = true;
     }
     if (!protectionLatched) {
-      relayHv = true;
-      setRelay(RELAY_3000V_TO_TUBE_PIN, true);
+      relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, true);
     }
     const Point *p = findPoint(currentFreqKhz);
     lfBoost = p && p->lf == 1;
@@ -982,14 +1106,6 @@ void updateAmp() {
     setRelay(RELAY_POWER_PIN, false);
     setAmpState(AMP_OFF);
     appLogPrintf("amp: cooling done, power off");
-  }
-  // Снять 3000 В и защёлкнуть защиту по штатному фильтрованному входу IO43.
-  if (ampState != AMP_OFF && ampState != AMP_COOLING &&
-      protectionInput.active && !protectionLatched) {
-    protectionLatched = true;
-    relayHv = false;
-    setRelay(RELAY_3000V_TO_TUBE_PIN, false);
-    appLogPrintf("amp: protection tripped, high voltage off");
   }
   updatePtt();
 }
@@ -1676,6 +1792,18 @@ void handlePower() {
 }
 
 void handleProtectionReset() {
+  if (!protectionInterruptsReady || xPortGetCoreID() != protectionInterruptCore) {
+    sendError(409, "прерывания защиты не работают");
+    return;
+  }
+  portENTER_CRITICAL(&protectionMux);
+  const uint32_t resetGeneration = protectionGeneration;
+  const bool eventPending = pendingProtectionIsrReasons != 0;
+  portEXIT_CRITICAL(&protectionMux);
+  if (eventPending) {
+    sendError(409, "событие защиты ещё не обработано");
+    return;
+  }
   if (protectionInput.active || digitalRead(INPUT_PROTECTION_PIN) == INPUT_ACTIVE_LEVEL ||
       digitalRead(INA_CRITICAL_PIN) == LOW) {
     sendError(409, "сигнал защиты ещё активен");
@@ -1698,12 +1826,23 @@ void handleProtectionReset() {
       return;
     }
   }
+  portENTER_CRITICAL(&protectionMux);
+  if (protectionGeneration != resetGeneration || pendingProtectionIsrReasons != 0 ||
+      (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
+      (GPIO.status1.val & BIT(INPUT_PROTECTION_PIN - 32)) != 0 ||
+      (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0 ||
+      (GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0) {
+    portEXIT_CRITICAL(&protectionMux);
+    sendError(409, "новое событие защиты во время сброса");
+    return;
+  }
   protectionLatched = false;
+  protectionIsrReasons = 0;
   criticalCauses = 0;
   criticalUnknown = false;
+  portEXIT_CRITICAL(&protectionMux);
   if (ampState == AMP_READY) {
-    relayHv = true;
-    setRelay(RELAY_3000V_TO_TUBE_PIN, true);
+    relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, true);
   }
   appLogPrintf("amp: protection reset");
   updatePtt();
@@ -1898,7 +2037,10 @@ void setup() {
   }
   pinMode(INA_CRITICAL_PIN, INPUT_PULLUP);
   pinMode(protectionInput.pin, INPUT_PULLUP);
+  protectionLatched = true;
   protectionInput.raw = protectionInput.active = digitalRead(protectionInput.pin) == INPUT_ACTIVE_LEVEL;
+  if (!initializeCriticalProtectionInterrupts())
+    appLogPrintf("protection: GPIO ISR setup failed; outputs remain inhibited");
 #if SWITCH_HOME_ENABLED
   pinMode(SWITCH_HOME_PIN, INPUT_PULLUP);
   switchHomeRaw = false;
