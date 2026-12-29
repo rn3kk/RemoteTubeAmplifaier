@@ -7,9 +7,9 @@
 <section class="sim"><small>Имитатор</small><div id="events"></div></section>
 <nav></nav>
 <div id="control"><b>Управление частотой</b><button id="control-manual">Вручную</button><button id="control-auto">Авто TCI</button><span id="tciIndicator">TCI неактивен</span></div>
-<div id="work"><section><h2>Частота <small>кГц</small></h2><div id="bands"></div><div id="cells"></div><p>● Сохранённая настройка</p></section>
+<div id="work" hidden><section><h2>Частота <small>кГц</small></h2><div id="bands"></div><div id="cells"></div><p>● Сохранённая настройка</p></section>
 <section id="tune"><h2>Настройка П-контура</h2><div id="axes"></div><div class="line">БМЗ <div id="sw"></div><label><input type="checkbox" id="lf"> Подстёжка НЧ</label></div><div class="line"><button id="save" class="accent">Сохранить</button><button id="restore">Сбросить точку</button></div></section>
-<section id="overview"><h2>Положение приводов</h2><div id="positions"></div></section></div>
+<section id="overview" hidden><h2>Положение приводов</h2><div id="positions"></div></section></div>
 <section id="service" hidden><h2>Сервис · имитация</h2><button id="scan">Найти приводы</button> <button id="home">БМЗ в положение 1</button><p id="found"></p>
 <h3>ExpertSDR · TCI</h3><label class="tci-enable"><input type="checkbox" id="tciTuningEnabled"> Разрешить управление TCI</label><label class="tci-enable"><input type="checkbox" id="tciEnabled"> Включить ExpertSDR</label>
 <div class="tci-fields"><label>IP-адрес <input id="tciHost" type="text" inputmode="decimal" placeholder="192.168.1.100"></label><label>Порт <input id="tciPort" type="number" min="1" max="65535" value="50001"></label><button id="tciSave" class="accent">Сохранить настройки</button></div>

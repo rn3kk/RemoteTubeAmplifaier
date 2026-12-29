@@ -3,7 +3,7 @@ const el = document.getElementById.bind(document);
 let state, pending = false, band = 14000, tciConfigDirty = false;
 const instruments = [
   ['anode','Анодный ток','мА',0,1000,850,900],
-  ['screen','Вторая сетка · IG2','мА',0,70,60,70],
+  ['screen','Вторая сетка · IG2','мА',0,80,55,70],
   ['grid','Первая сетка','мА',-1,1],
   ['power','Выходная мощность','Вт',0,1500]
 ];
@@ -14,19 +14,21 @@ function button(parent, label, action) {
   parent.append(b);
   return b;
 }
+const compactNames={anode:'Анод',screen:'Сетка 2',grid:'Сетка 1',power:'Мощность'};
 for (const [key,name,unit,min,max] of instruments) {
-  el('meters').insertAdjacentHTML('beforeend', '<article>'+name+'<output><span id="'+key+'">—</span> <em>'+unit+'</em></output><div class="track"><i id="'+key+'Bar"></i></div><div class="scale"><span>'+min+'</span><span>'+((min+max)/2)+'</span><span>'+max+'</span></div></article>');
+  el('meters').insertAdjacentHTML('beforeend', '<article class="meter"><b class="meter-name"><span class="meter-full">'+name+'</span><span class="meter-short">'+compactNames[key]+'</span></b><div class="track track-'+key+'"><i id="'+key+'Bar"></i></div><output class="reading"><span id="'+key+'">—</span><em>'+unit+'</em></output></article>');
 }
 function tab(index) {
-  for (const [i,id] of ['overview','tune','service','diagnostics','logs'].entries())
-    el(id).hidden = i !== index;
-  el('work').hidden = index > 1;
+  el('work').hidden = index !== 1;
+  el('service').hidden = index !== 2;
+  el('diagnostics').hidden = index !== 3;
+  el('logs').hidden = index !== 4;
   for (const [i,b] of [...document.querySelectorAll('nav button')].entries())
     b.classList.toggle('selected',i === index);
 }
 for (const [i,title] of ['Работа','Настройка','Сервис','Диагностика','Журнал'].entries())
   button(document.querySelector('nav'),title,function(){tab(i);});
-tab(1);
+tab(0);
 for (const [key,name] of Object.entries({tx:'Передача',trip:'Авария','ig2-trip':'Перегрузка IG2',clear:'Устранить причину',warmup:'Прогрев',cooling:'Охлаждение',advance:'+1 мин',ready:'Готовность'})) {
   const b = button(el('events'),name,function(){request('demo?event='+key);});
   b.id = 'event-'+key;
@@ -146,10 +148,13 @@ function render(s) {
     const value=s[k];
     el(k).textContent=value===null?'—':value.toFixed(k==='grid'?2:0);
     const bar=el(k+'Bar');
-    const pct=value===null?0:100*(value-min)/(max-min);
-    bar.style.width=(min<0?Math.abs(pct-50):pct)+'%';
-    bar.style.marginLeft=(min<0?Math.min(50,pct):0)+'%';
-    bar.style.background=value!==null&&value>=danger?'#ff8277':value!==null&&value>=warn?'#efbf70':'';
+    const pct=value===null?0:Math.max(0,Math.min(100,100*(value-min)/(max-min)));
+    const midpoint=(min<0&&max>0)?100*(0-min)/(max-min):0;
+    const start=min<0&&max>0?Math.min(pct,midpoint):0;
+    const width=min<0&&max>0?Math.abs(pct-midpoint):pct;
+    bar.style.left=start+'%';
+    bar.style.width=value===null?'0%':width+'%';
+    bar.style.background=value!==null&&value>=danger?'#ff8277':value!==null&&value>=warn?'#efbf70':'#57e1bd';
   }
   for (const k of ['cap','vario']) if (!el(k).matches(':active')) {
     el(k).value=s[k];
