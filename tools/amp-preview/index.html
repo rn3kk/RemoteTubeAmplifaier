@@ -1,0 +1,22 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Р-140 · Имитатор</title><link rel="stylesheet" href="style.css"><script defer src="app.js"></script></head>
+<body><main>
+<header><strong>Р-140</strong><b class="demo">ИМИТАТОР</b><span id="status">Подключение…</span><output id="freq"></output><span id="ptt"></span><b id="tx">TX</b><button id="powerButton"></button></header>
+<div id="meters"></div>
+<div id="alarm" hidden role="alert"><div><b>Сработала защита</b><div id="cause"></div></div><button id="reset">Сбросить защиту</button></div>
+<div id="message" role="status"></div>
+<section class="sim"><small>Имитатор</small><div id="events"></div></section>
+<nav></nav>
+<div id="control"><b>Управление частотой</b><button id="control-manual">Вручную</button><button id="control-auto">Авто TCI</button><span id="tciIndicator">TCI неактивен</span></div>
+<div id="work"><section><h2>Частота <small>кГц</small></h2><div id="bands"></div><div id="cells"></div><p>● Сохранённая настройка</p></section>
+<section id="tune"><h2>Настройка П-контура</h2><div id="axes"></div><div class="line">БМЗ <div id="sw"></div><label><input type="checkbox" id="lf"> Подстёжка НЧ</label></div><div class="line"><button id="save" class="accent">Сохранить</button><button id="restore">Сбросить точку</button></div></section>
+<section id="overview"><h2>Положение приводов</h2><div id="positions"></div></section></div>
+<section id="service" hidden><h2>Сервис · имитация</h2><button id="scan">Найти приводы</button> <button id="home">БМЗ в положение 1</button><p id="found"></p>
+<h3>ExpertSDR · TCI</h3><label class="tci-enable"><input type="checkbox" id="tciTuningEnabled"> Разрешить управление TCI</label><label class="tci-enable"><input type="checkbox" id="tciEnabled"> Включить ExpertSDR</label>
+<div class="tci-fields"><label>IP-адрес <input id="tciHost" type="text" inputmode="decimal" placeholder="192.168.1.100"></label><label>Порт <input id="tciPort" type="number" min="1" max="65535" value="50001"></label><button id="tciSave" class="accent">Сохранить настройки</button></div>
+<div class="line"><span>Связь: <b id="tciStatus">отключена</b></span><button id="tciConnect">Подключить</button><button id="tciDrop">Имитировать потерю связи</button><button id="tciRestore">Восстановить связь</button></div>
+<div class="line"><span>Входящая частота (только симуляция):</span><button class="tci-frequency" data-freq="7100000">7.100 МГц</button><button class="tci-frequency" data-freq="14175000">14.175 МГц</button><button class="tci-frequency" data-freq="21200000">21.200 МГц</button></div>
+<h3>Калибровка IG2 · имитация</h3><p>Перед началом убедитесь, что ВЧ на входе отсутствует. PTT будет имитирован.</p>
+<div class="line"><button id="ig2Calibrate" class="accent">Калибровать IG2</button><button id="ig2Cancel" hidden>Прервать калибровку</button></div>
+<div id="ig2Readout"><div>Статус <b id="ig2Status">—</b></div><div>Ход <b id="ig2Progress">0%</b> · <span id="ig2Timer">—</span></div><div>Запрос реле 8 <b id="ig2Relay">нет</b></div><div>Сырой ток IG2 <b id="ig2Raw">—</b></div><div>Ток покоя <b id="ig2Idle">—</b></div><div>Порог защиты <b id="ig2Threshold">70 мА скорректированного тока</b> · <span id="ig2RawThreshold">—</span></div><div>Результат <b id="ig2Result">—</b></div><div id="ig2Error"></div></div></section>
+<section id="diagnostics" hidden></section><section id="logs" hidden></section>
+</main></body></html>
