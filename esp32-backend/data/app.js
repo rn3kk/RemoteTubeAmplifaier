@@ -330,7 +330,6 @@ function servoChipText(position, moving, failed) {
 
 function showAmp(s) {
   remainUntil = Date.now() + s.remain * 1000;
-  $('forceoff').hidden = s.amp !== 'cooling';
   $('power').hidden = s.amp === 'cooling';
   chip('c-power', s.power ? 'on' : '', 'Питание: ' + (s.power ? 'вкл' : 'выкл'));
   chip('c-soft', s.soft ? 'on' : '', 'Плавный пуск: ' + (s.soft ? 'готов' : 'идёт'));
@@ -617,9 +616,6 @@ $('power').onclick = () => {
   const on = state.amp === 'off';
   if (!confirm(on ? 'Включить усилитель?' : 'Выключить усилитель? Усилитель перейдёт в охлаждение.')) return;
   post('/api/power?on=' + (on ? 1 : 0)).then(showState).catch(showError);
-};
-$('forceoff').onclick = () => {
-  if (confirm('Выключить усилитель немедленно, без охлаждения ламп?')) command('/api/power?on=0&force=1');
 };
 $('resetprot').onclick = () => command('/api/protection/reset');
 setInterval(showAmpState, 1000);

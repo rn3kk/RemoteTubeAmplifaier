@@ -88,9 +88,8 @@ label.mode input { width: 22px; height: 22px; accent-color: #ffb347; }
 #power { min-width: 120px; font-weight: bold; }
 #power.on { background: #7a2b2b; border-color: #7a2b2b; }
 #power.off { background: #2f6b3a; border-color: #2f6b3a; }
-#resetprot[hidden], #forceoff[hidden] { display: none; }
+#resetprot[hidden] { display: none; }
 #version { margin-bottom: 12px; padding: 8px 12px; border-radius: 6px; background: #5c2424; color: #ffb3b3; }
-#forceoff { background: #7a2b2b; border-color: #7a2b2b; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { padding: 5px 10px; border-radius: 14px; font-size: 13px; background: #2d3038; color: #9aa0aa; }
 .chip.on { background: #24502c; color: #b9f0c2; }
@@ -118,7 +117,6 @@ input[type=range]:disabled { opacity: .4; }
   #ampstate { font-size: 16px; flex-basis: 100%; order: 2; }
   #power { flex: 1; order: 1; }
   #resetprot { flex: 1; order: 1; }
-  #forceoff { flex: 1; order: 1; }
   #state { font-size: 15px; }
   .steps { grid-template-columns: repeat(3, 1fr); }
   #switch { grid-template-columns: repeat(5, 1fr); }

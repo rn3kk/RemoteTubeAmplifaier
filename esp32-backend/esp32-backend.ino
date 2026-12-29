@@ -121,16 +121,15 @@ const int INPUT_PROTECTION_PIN = 43;  // сработала защита
 const int INPUT_ACTIVE_LEVEL = LOW;
 const uint32_t INPUT_DEBOUNCE_MS = 50;
 
-// Выключение всегда с охлаждением: анодное и питание анодного БП снимаются сразу,
-// 220 В остаётся - вентилятор обдувает лампу COOLDOWN_MS, затем питание снимается.
-// Кнопка «Выключить немедленно» снимает питание сразу.
-const uint32_t COOLDOWN_MS = 10000;  // ОТЛАДКА: в усилителе 300000 (5 мин)
+// При выключении анодное и питание анодного БП снимаются сразу,
+// 220 В остаётся для охлаждения ламп в течение COOLDOWN_MS.
+const uint32_t COOLDOWN_MS = 240000;
 
 // Последовательность включения: 220В -> плавный пуск SOFTSTART_MS (шунт пускового резистора)
 // и питание анодного БП -> прогрев WARMUP_MS (управление и PTT заблокированы) ->
 // анодное напряжение на лампу -> разрешение PTT.
 const uint32_t SOFTSTART_MS = 10000;  // плавный пуск, 10 с
-const uint32_t WARMUP_MS = 10000;     // ОТЛАДКА: в усилителе 240000 (4 мин)
+const uint32_t WARMUP_MS = 240000;
 
 const uint32_t SERVO_POLL_MS = 1000;  // как часто опрашивать сервоприводы
 
@@ -258,7 +257,6 @@ bool switchHomeActive = false;
 bool switchHomeSampleKnown = false;
 bool switchHomeRaw = false;
 bool switchShutdownReturnPending = false;
-bool switchForceInvalidationPending = false;
 bool ampStartPending = false;
 int switchTargetPosition = 0;
 int switchGoal = 0;
@@ -917,17 +915,26 @@ void startAmpPowerSequence() {
 void ampPowerOn() {
   if (ampState != AMP_OFF || ampStartPending)
     return;
-  switchForceInvalidationPending = false;
   ampStartPending = true;
   appLogPrintf("amp: power-on requested; confirming switch position 1 first");
   requestSwitchHome();
   updatePtt();
 }
 
-void ampPowerOff(bool force) {
+void ampPowerOff() {
+  if (ampState == AMP_COOLING)
+    return;
+  if (ampState == AMP_OFF) {
+    if (ampStartPending) {
+      ampStartPending = false;
+      appLogPrintf("amp: pending power-on cancelled");
+      updatePtt();
+    }
+    return;
+  }
   ampStartPending = false;
   // PTT and high voltage are removed immediately; normal off cools while the switch returns home.
-  setAmpState(force ? AMP_OFF : AMP_COOLING);
+  setAmpState(AMP_COOLING);
   updatePtt();
   relayHv = false;
   setRelay(RELAY_3000V_TO_TUBE_PIN, false);
@@ -935,26 +942,10 @@ void ampPowerOff(bool force) {
   setRelay(RELAY_220V_TO_ANOD_PIN, false);
   lfBoost = false;
   setRelay(RELAY_LF_BOOST_PIN, false);
-  if (!force) {
-    cancelSwitchQueue("выключение усилителя имеет приоритет");
-    switchHomePending = false;
-    switchShutdownReturnPending = true;
-    appLogPrintf("amp: cooling, returning switch to position 1 by tracked steps");
-    return;
-  }
-  cancelSwitchQueue("немедленное выключение");
+  cancelSwitchQueue("выключение усилителя имеет приоритет");
   switchHomePending = false;
-  switchShutdownReturnPending = false;
-  if (switchOperation != SWITCH_OP_IDLE)
-    switchForceInvalidationPending = true;
-  else
-    markSwitchUnknown();
-  relaySoftstart = false;
-  setRelay(RELAY_SOFTSTART_PIN, false);
-  delay(PTT_RELEASE_MS);
-  relayPower = false;
-  setRelay(RELAY_POWER_PIN, false);
-  appLogPrintf("amp: force power off; switch reference will be searched on next start");
+  switchShutdownReturnPending = true;
+  appLogPrintf("amp: cooling, returning switch to position 1 by tracked steps");
 }
 
 // Последовательность включения, защита и разрешение PTT
@@ -969,6 +960,12 @@ void updateAmp() {
     setAmpState(AMP_WARMUP);
     appLogPrintf("amp: soft start done, anode PSU on, warming up");
   } else if (ampState == AMP_WARMUP && elapsed >= WARMUP_MS) {
+    updateCriticalProtection();
+    if (protectionInput.active || digitalRead(INPUT_PROTECTION_PIN) == INPUT_ACTIVE_LEVEL) {
+      if (!protectionLatched)
+        appLogPrintf("amp: protection tripped, high voltage off");
+      protectionLatched = true;
+    }
     if (!protectionLatched) {
       relayHv = true;
       setRelay(RELAY_3000V_TO_TUBE_PIN, true);
@@ -986,8 +983,9 @@ void updateAmp() {
     setAmpState(AMP_OFF);
     appLogPrintf("amp: cooling done, power off");
   }
-  // Защита: снять 3000 В и заблокировать PTT (защёлка до ручного сброса), 220В и анодный БП не трогаем
-  if (ampState != AMP_OFF && ampState != AMP_COOLING && protectionInput.active && !protectionLatched) {
+  // Снять 3000 В и защёлкнуть защиту по штатному фильтрованному входу IO43.
+  if (ampState != AMP_OFF && ampState != AMP_COOLING &&
+      protectionInput.active && !protectionLatched) {
     protectionLatched = true;
     relayHv = false;
     setRelay(RELAY_3000V_TO_TUBE_PIN, false);
@@ -1660,12 +1658,19 @@ void handleImport() {
   server.send(200, "application/json", "{\"loaded\":" + String(loaded) + "}");
 }
 
-// force=1 выключает, не дожидаясь охлаждения после передачи
 void handlePower() {
+  if (server.hasArg("force")) {
+    sendError(400, "Параметр force больше не поддерживается");
+    return;
+  }
   if (server.arg("on").toInt() != 0) {
+    if (ampState == AMP_COOLING) {
+      sendError(409, "Включение недоступно во время охлаждения");
+      return;
+    }
     ampPowerOn();
   } else {
-    ampPowerOff(server.arg("force").toInt() != 0);
+    ampPowerOff();
   }
   sendState();
 }

@@ -129,7 +129,6 @@ void failSwitchOperation(const char *reason, bool homeFailure) {
     ampStartPending = false;
     autoSwitchRecoveryPending = false;
   }
-  switchForceInvalidationPending = false;
   appLogPrintf("switch error: %s", reason);
   updatePtt();
 }
@@ -199,21 +198,14 @@ void completeSwitchHome() {
   currentSwitch = 1;
   switchErrorText = "";
   switchShutdownReturnPending = false;
-  if (switchForceInvalidationPending) {
-    switchForceInvalidationPending = false;
-    markSwitchUnknown();
-    switchErrorText = "немедленное выключение; поиск потребуется при следующем старте";
-    appLogPrintf("switch: home reached during force-off; reference invalidated");
-  } else {
-    appLogPrintf("switch: position 1 confirmed at servo 0°, reed active");
-    if (ampStartPending) {
-      ampStartPending = false;
-      startAmpPowerSequence();
-    }
-    if (autoSwitchRecoveryPending) {
-      autoSwitchRecoveryPending = false;
-      autoAppliedFreqKhz = 0;
-    }
+  appLogPrintf("switch: position 1 confirmed at servo 0°, reed active");
+  if (ampStartPending) {
+    ampStartPending = false;
+    startAmpPowerSequence();
+  }
+  if (autoSwitchRecoveryPending) {
+    autoSwitchRecoveryPending = false;
+    autoAppliedFreqKhz = 0;
   }
   updatePtt();
 }
@@ -304,10 +296,6 @@ void finishSwitchMove() {
     markSwitchUnknown();
     switchErrorText = "";
     appLogPrintf("switch: service move finished; logical position is unknown");
-    if (switchForceInvalidationPending) {
-      switchForceInvalidationPending = false;
-      markSwitchUnknown();
-    }
     updatePtt();
     return;
   }
@@ -329,11 +317,6 @@ void finishSwitchMove() {
   switchFailed = false;
   switchHomeFailed = false;
   switchErrorText = "";
-  if (switchForceInvalidationPending) {
-    switchForceInvalidationPending = false;
-    markSwitchUnknown();
-    switchErrorText = "немедленное выключение; положение нужно найти заново";
-  }
   appLogPrintf("switch: position %d reached at angle=%d", currentSwitch, servoSwitchPos);
   updatePtt();
 }
