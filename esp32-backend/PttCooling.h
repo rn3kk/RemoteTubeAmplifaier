@@ -56,6 +56,9 @@ public:
       return 0;
 
     const uint32_t elapsed = nowMs - txEndMs_;
+    // A rounded-up TX end may be one millisecond ahead of millis().
+    if (elapsed == UINT32_MAX)
+      return durationMs;
     if (elapsed >= durationMs) {
       state_ = State::Cooled;
       return 0;

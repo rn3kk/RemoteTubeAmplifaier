@@ -17,6 +17,8 @@
 #include "ControlLogic.h"
 #include "SwitchLogic.h"
 #include "Measurements.h"
+#include "PttCooling.h"
+#include <esp_timer.h>
 #include <esp_system.h>
 #include <driver/gpio.h>
 #include <esp_intr_alloc.h>
@@ -68,6 +70,7 @@ const int RELAY_SOFTSTART_PIN = 39;      // реле 2: плавный пуск 
 const int RELAY_220V_TO_ANOD_PIN = 40;   // реле 3: питание 220 В анодного блока питания
 const int RELAY_LF_BOOST_PIN = 41;       // реле 4: подстёжка конденсаторов НЧ
 const int RELAY_3000V_TO_TUBE_PIN = 42;  // реле 5: подача анодного напряжения на лампу
+const int PTT_MONITOR_PIN = 17;           // PC817, active LOW: transceiver request
 const int RELAY_PTT_AVAILABLE_PIN = 15;  // реле 6: разрешение PTT (PTT_IS_AVAILABLE), NO в цепи запроса
 
 // Версия API для файлов веб-страницы: страница сверяет её со своей и предупреждает о расхождении
@@ -203,6 +206,17 @@ const uint32_t STS_REPLY_TIMEOUT_MS = 5;
 
 WebServer server(80);
 Preferences prefs;
+struct PowerHistoryRecord {
+  uint32_t value;
+  uint32_t inverse;
+};
+const uint32_t POWER_HISTORY_MAGIC = 0x50545410u;
+const uint32_t POWER_HISTORY_ON = 1u;
+const uint32_t POWER_HISTORY_COOLING = 2u;
+bool powerHistoryStorageOk = false;
+bool powerHistoryValid = false;
+uint32_t powerHistoryFlags = 0;
+
 
 Point points[MAX_POINTS];
 int pointsCount = 0;
@@ -232,7 +246,7 @@ bool relayPower = false;
 bool relaySoftstart = false;
 bool relayAnodePsu = false;      // реле 3: питание анодного блока питания
 bool relayHv = false;            // реле 5: анодное напряжение на лампе
-bool relayPttAvailable = false;  // реле 6: разрешение PTT для штатной аппаратной цепи
+bool relayPttAvailable = false;  // last reported relay 6 command
 bool lfBoost = false;            // реле 4: подстёжка НЧ для текущей ячейки
 bool lfSwitching = false;        // переключение подстёжки, PTT снят на время
 bool protectionLatched = false;  // защита сработала, PTT запрещён до сброса с веб-страницы
@@ -244,6 +258,12 @@ volatile uint32_t protectionGeneration = 0;
 bool protectionInterruptsReady = false;
 int protectionInterruptCore = -1;
 portMUX_TYPE protectionMux = portMUX_INITIALIZER_UNLOCKED;
+volatile bool pttCommandActive = false;
+volatile bool pttCommandStarted = false;
+volatile bool pttCommandEnded = false;
+volatile uint64_t pttCommandEndUs = 0;
+bool pttMonitorReady = false;
+PttCooling pttCooling;
 enum SwitchOperation { SWITCH_OP_IDLE, SWITCH_OP_HOME_ALIGN, SWITCH_OP_HOME_SCAN,
                        SWITCH_OP_HOME_CHECK, SWITCH_OP_MOVE, SWITCH_OP_ZERO };
 enum SwitchCommandType { SWITCH_CMD_POSITION, SWITCH_CMD_NEXT, SWITCH_CMD_PREVIOUS,
@@ -632,15 +652,66 @@ void moveServos(int cap, int vario) {
   currentVario = vario;
 }
 
+void IRAM_ATTR releasePttCommand();
+
+bool storePowerHistory(uint32_t flags) {
+  if (!powerHistoryStorageOk)
+    return false;
+  if (powerHistoryValid && powerHistoryFlags == flags)
+    return true;
+  const PowerHistoryRecord record = { POWER_HISTORY_MAGIC | flags, ~(POWER_HISTORY_MAGIC | flags) };
+  PowerHistoryRecord check = {};
+  if (prefs.putBytes("power_history", &record, sizeof(record)) != sizeof(record) ||
+      prefs.getBytes("power_history", &check, sizeof(check)) != sizeof(check) ||
+      check.value != record.value || check.inverse != record.inverse) {
+    portENTER_CRITICAL(&protectionMux);
+    GPIO.out_w1ts = BIT(RELAY_PTT_AVAILABLE_PIN);
+    GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
+    releasePttCommand();
+    powerHistoryStorageOk = false;
+    portEXIT_CRITICAL(&protectionMux);
+    relayHv = false;
+    pttCooling.markUnknown();
+    return false;
+  }
+  powerHistoryFlags = flags;
+  powerHistoryValid = true;
+  return true;
+}
+
+bool loadPowerHistory() {
+  PowerHistoryRecord record = {};
+  if (prefs.getBytesLength("power_history") != sizeof(record) ||
+      prefs.getBytes("power_history", &record, sizeof(record)) != sizeof(record) ||
+      (record.value & ~3u) != POWER_HISTORY_MAGIC || record.inverse != ~record.value)
+    return false;
+  powerHistoryFlags = record.value & 3u;
+  powerHistoryValid = true;
+  return true;
+}
+
+
 const uint8_t PROTECTION_CAUSE_CRITICAL_GPIO = 0x01;
 const uint8_t PROTECTION_CAUSE_EXTERNAL_GPIO = 0x02;
 const uint16_t PROTECTION_CAUSE_GPIO16 = 1u << 14;
 const uint16_t PROTECTION_CAUSE_GPIO43 = 1u << 15;
 
+// Caller holds protectionMux. Record the commanded release after the GPIO
+// write, so cooling never starts before the output was deasserted.
+void IRAM_ATTR releasePttCommand() {
+  GPIO.out_w1ts = BIT(RELAY_PTT_AVAILABLE_PIN);
+  if (pttCommandActive) {
+    pttCommandActive = false;
+    pttCommandEndUs = static_cast<uint64_t>(esp_timer_get_time());
+    pttCommandEnded = true;
+  }
+}
+
 void IRAM_ATTR criticalProtectionISR(void *) {
   portENTER_CRITICAL_ISR(&protectionMux);
   GPIO.out_w1ts = BIT(RELAY_PTT_AVAILABLE_PIN);
   GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
+  releasePttCommand();
   protectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
   pendingProtectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
   ++protectionGeneration;
@@ -651,10 +722,70 @@ void IRAM_ATTR externalProtectionISR(void *) {
   portENTER_CRITICAL_ISR(&protectionMux);
   GPIO.out_w1ts = BIT(RELAY_PTT_AVAILABLE_PIN);
   GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
+  releasePttCommand();
   protectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
   pendingProtectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
   ++protectionGeneration;
   portEXIT_CRITICAL_ISR(&protectionMux);
+}
+
+void IRAM_ATTR pttMonitorISR(void *) {
+  portENTER_CRITICAL_ISR(&protectionMux);
+  if ((GPIO.in & BIT(PTT_MONITOR_PIN)) != 0)
+    releasePttCommand();
+  portEXIT_CRITICAL_ISR(&protectionMux);
+}
+
+bool initializePttMonitor() {
+  pinMode(PTT_MONITOR_PIN, INPUT_PULLUP);
+  if (!protectionInterruptsReady)
+    return false;
+  esp_err_t result = gpio_set_intr_type((gpio_num_t)PTT_MONITOR_PIN, GPIO_INTR_ANYEDGE);
+  if (result == ESP_OK)
+    result = gpio_isr_handler_add((gpio_num_t)PTT_MONITOR_PIN, pttMonitorISR, nullptr);
+  if (result != ESP_OK) {
+    gpio_intr_disable((gpio_num_t)PTT_MONITOR_PIN);
+    return false;
+  }
+  return true;
+}
+
+void updatePttCooling() {
+  portENTER_CRITICAL(&protectionMux);
+  const bool active = pttCommandActive;
+  const bool started = pttCommandStarted;
+  const bool ended = pttCommandEnded;
+  const uint64_t endUs = pttCommandEndUs;
+  pttCommandStarted = false;
+  pttCommandEnded = false;
+  portEXIT_CRITICAL(&protectionMux);
+  // Off time without commanded fan power is not cooling.
+  if (!relayPower) {
+    pttCooling.markUnknown();
+    return;
+  }
+  const uint32_t nowMs = millis();
+  if (active) {
+    pttCooling.setTxActive();
+  } else if (ended) {
+    pttOffSince = static_cast<uint32_t>(endUs / 1000ULL);
+    if (started)
+      pttCooling.setTxActive();
+    // Round up so a partial millisecond cannot shorten physical cooling.
+    const uint32_t coolingEndMs = static_cast<uint32_t>(endUs / 1000ULL + (endUs % 1000ULL != 0));
+    pttCooling.setTxInactive(coolingEndMs);
+  } else {
+    pttCooling.setTxInactive(nowMs);
+    pttCooling.beginConservativeCooling(nowMs);
+  }
+  const uint32_t remaining = pttCooling.remainingMs(nowMs);
+  // Only the main task can command TX on; the ISR can only turn it off.
+  // Persisting this transition outside the mux cannot start a transmission.
+  if (!active && remaining == 0 && ampState != AMP_COOLING &&
+      (powerHistoryFlags & POWER_HISTORY_COOLING) != 0) {
+    if (!storePowerHistory(POWER_HISTORY_ON))
+      appLogPrintf("amp: failed to clear cooling history; PTT inhibited");
+  }
 }
 
 bool initializeCriticalProtectionInterrupts() {
@@ -723,20 +854,42 @@ static_assert(RELAY_ACTIVE_LEVEL == LOW && RELAY_PTT_AVAILABLE_PIN == 15 &&
               RELAY_3000V_TO_TUBE_PIN == 42, "Protection GPIO polarity or pins changed");
 
 bool setRelay(int pin, bool on) {
-  if (on && (pin == RELAY_PTT_AVAILABLE_PIN || pin == RELAY_3000V_TO_TUBE_PIN)) {
+  if (pin == RELAY_PTT_AVAILABLE_PIN) {
     portENTER_CRITICAL(&protectionMux);
     const bool protectionActive = !protectionInterruptsReady || protectionLatched || protectionIsrReasons != 0 ||
       (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
       (GPIO.status1.val & BIT(INPUT_PROTECTION_PIN - 32)) != 0 ||
       (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0 ||
       (GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0;
-    if (pin == RELAY_PTT_AVAILABLE_PIN) {
-      if (protectionActive) GPIO.out_w1ts = BIT(RELAY_PTT_AVAILABLE_PIN);
-      else GPIO.out_w1tc = BIT(RELAY_PTT_AVAILABLE_PIN);
+    const bool requestActive = pttMonitorReady &&
+      (GPIO.in & BIT(PTT_MONITOR_PIN)) == 0 &&
+      (GPIO.status & BIT(PTT_MONITOR_PIN)) == 0;
+    // No PTT command may be issued without a verified durable TX marker.
+    const bool historyReady = powerHistoryStorageOk && powerHistoryValid &&
+      (powerHistoryFlags & (POWER_HISTORY_ON | POWER_HISTORY_COOLING)) ==
+        (POWER_HISTORY_ON | POWER_HISTORY_COOLING);
+    const bool enabled = on && !protectionActive && requestActive && historyReady;
+    if (enabled) {
+      GPIO.out_w1tc = BIT(RELAY_PTT_AVAILABLE_PIN);
+      if (!pttCommandActive) {
+        pttCommandActive = true;
+        pttCommandStarted = true;
+      }
     } else {
-      if (protectionActive) GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
-      else GPIO.out1_w1tc.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
+      releasePttCommand();
     }
+    portEXIT_CRITICAL(&protectionMux);
+    return enabled;
+  }
+  if (on && pin == RELAY_3000V_TO_TUBE_PIN) {
+    portENTER_CRITICAL(&protectionMux);
+    const bool protectionActive = !powerHistoryStorageOk || !protectionInterruptsReady || protectionLatched || protectionIsrReasons != 0 ||
+      (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
+      (GPIO.status1.val & BIT(INPUT_PROTECTION_PIN - 32)) != 0 ||
+      (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0 ||
+      (GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0;
+    if (protectionActive) GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
+    else GPIO.out1_w1tc.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
     portEXIT_CRITICAL(&protectionMux);
     return !protectionActive;
   }
@@ -787,8 +940,12 @@ const char *pttBlockReason() {
     return "идёт охлаждение";
   if (ampState != AMP_READY)
     return "идёт прогрев";
-  if (protectionLatched)
+  if (protectionLatched || protectionIsrReasons != 0)
     return "сработала защита";
+  if (!pttMonitorReady)
+    return "неисправен контроль запроса PTT";
+  if (!powerHistoryStorageOk)
+    return "ошибка хранения состояния питания";
   const char *automatic = automaticBlockReason();
   if (automatic)
     return automatic;
@@ -819,15 +976,25 @@ const char *pttBlockReason() {
   return nullptr;
 }
 
-// Реле 6 разрешает штатный PTT: трансивер идёт на усилитель аппаратно через его
-// нормально разомкнутые контакты. Реле зависит только от блокировок.
+// Relay 6 closes the amplifier PTT only while the request and all permits
+// are present. The protected GPIO write rechecks the request and protection.
 void updatePtt() {
-  const bool allowed = pttBlockReason() == nullptr;
-  if (allowed != relayPttAvailable) {
-    relayPttAvailable = setRelay(RELAY_PTT_AVAILABLE_PIN, allowed);
+  bool allowed = pttBlockReason() == nullptr;
+  if (allowed && (GPIO.in & BIT(PTT_MONITOR_PIN)) == 0 &&
+      (powerHistoryFlags & POWER_HISTORY_COOLING) == 0) {
+    if (!storePowerHistory(POWER_HISTORY_ON | POWER_HISTORY_COOLING))
+      allowed = false;
+    // Flash access can take time; re-evaluate all interlocks afterwards.
+    if (pttBlockReason() != nullptr)
+      allowed = false;
+  }
+  const bool previous = relayPttAvailable;
+  relayPttAvailable = setRelay(RELAY_PTT_AVAILABLE_PIN, allowed);
+  updatePttCooling();
+  if (previous != relayPttAvailable) {
     if (!relayPttAvailable)
       pttOffSince = millis();
-    appLogPrintf("PTT available relay %s", relayPttAvailable ? "on" : "off");
+    appLogPrintf("PTT relay %s", relayPttAvailable ? "on" : "off");
   }
 }
 
@@ -1015,8 +1182,8 @@ void updateRetune() {
 int coolingSeconds() {
   if (ampState != AMP_COOLING)
     return 0;
-  uint32_t elapsed = millis() - ampStateSince;
-  return elapsed < COOLDOWN_MS ? (COOLDOWN_MS - elapsed + 999) / 1000 : 0;
+  updatePttCooling();
+  return (pttCooling.remainingMs(millis()) + 999) / 1000;
 }
 
 void startAmpPowerSequence();
@@ -1028,11 +1195,37 @@ void setAmpState(AmpState next) {
   ampStateSince = millis();
 }
 
+void beginStorageFaultCooling() {
+  setAmpState(AMP_COOLING);
+  setRelay(RELAY_PTT_AVAILABLE_PIN, false);
+  setRelay(RELAY_3000V_TO_TUBE_PIN, false);
+  setRelay(RELAY_220V_TO_ANOD_PIN, false);
+  relayPttAvailable = false;
+  relayHv = false;
+  relayAnodePsu = false;
+  pttCooling.markUnknown();
+  setRelay(RELAY_POWER_PIN, true);
+  relayPower = true;
+  appLogPrintf("amp: storage unavailable; cooling without PTT or HV");
+}
+
 void startAmpPowerSequence() {
   if (ampState != AMP_OFF)
     return;
+  const bool noPriorTx = powerHistoryStorageOk && powerHistoryValid && powerHistoryFlags == 0;
+  if (!storePowerHistory(POWER_HISTORY_ON)) {
+    appLogPrintf("amp: cannot persist power state; start inhibited");
+    beginStorageFaultCooling();
+    return;
+  }
   relayPower = true;
   setRelay(RELAY_POWER_PIN, true);
+  if (noPriorTx) {
+    // A clean durable OFF record follows completed cooling. PTT cannot turn
+    // on before this task starts the new power sequence.
+    pttCooling = PttCooling();
+    pttCooling.setNoTxHistory();
+  }
   setAmpState(AMP_SOFTSTART);
   appLogPrintf("amp: power on, soft start after switch position 1 confirmed");
 }
@@ -1040,6 +1233,10 @@ void startAmpPowerSequence() {
 void ampPowerOn() {
   if (ampState != AMP_OFF || ampStartPending)
     return;
+  if (!powerHistoryStorageOk) {
+    beginStorageFaultCooling();
+    return;
+  }
   ampStartPending = true;
   appLogPrintf("amp: power-on requested; confirming switch position 1 first");
   requestSwitchHome();
@@ -1060,6 +1257,8 @@ void ampPowerOff() {
   ampStartPending = false;
   // PTT and high voltage are removed immediately; normal off cools while the switch returns home.
   setAmpState(AMP_COOLING);
+  if (!pttMonitorReady)
+    pttCooling.markUnknown();
   updatePtt();
   relayHv = false;
   setRelay(RELAY_3000V_TO_TUBE_PIN, false);
@@ -1076,6 +1275,8 @@ void ampPowerOff() {
 // Последовательность включения, защита и разрешение PTT
 void updateAmp() {
   updateInput(protectionInput);
+  if (!powerHistoryStorageOk && ampState != AMP_OFF && ampState != AMP_COOLING)
+    ampPowerOff();
   uint32_t elapsed = millis() - ampStateSince;
   if (ampState == AMP_SOFTSTART && elapsed >= SOFTSTART_MS) {
     relaySoftstart = true;
@@ -1099,13 +1300,23 @@ void updateAmp() {
     setRelay(RELAY_LF_BOOST_PIN, lfBoost);
     setAmpState(AMP_READY);
     appLogPrintf("amp: warm-up done, anode %s", relayHv ? "on" : "blocked by protection");
-  } else if (ampState == AMP_COOLING && elapsed >= COOLDOWN_MS) {
-    relaySoftstart = false;
-    setRelay(RELAY_SOFTSTART_PIN, false);
-    relayPower = false;
-    setRelay(RELAY_POWER_PIN, false);
-    setAmpState(AMP_OFF);
-    appLogPrintf("amp: cooling done, power off");
+  } else if (ampState == AMP_COOLING && coolingSeconds() == 0) {
+    // AMP_COOLING inhibits relay 6; verify the command under the same lock.
+    portENTER_CRITICAL(&protectionMux);
+    const bool mayPowerOff = !pttCommandActive;
+    if (mayPowerOff)
+      GPIO.out1_w1ts.val = BIT(RELAY_SOFTSTART_PIN - 32) | BIT(RELAY_POWER_PIN - 32);
+    portEXIT_CRITICAL(&protectionMux);
+    if (mayPowerOff) {
+      relaySoftstart = false;
+      relayPower = false;
+      const bool cleared = storePowerHistory(0);
+      setAmpState(AMP_OFF);
+      if (cleared)
+        appLogPrintf("amp: cooling done, power off");
+      else
+        appLogPrintf("amp: cooling done; storage unavailable, PTT and HV inhibited");
+    }
   }
   updatePtt();
 }
@@ -1270,6 +1481,9 @@ void sendState() {
                 ",\"pcap\":" + String(p ? p->cap : -1) + ",\"pvario\":" + String(p ? p->vario : -1) +
                 ",\"psw\":" + String(p ? p->sw : 0) + ",\"plf\":" + String(p ? p->lf : 0);
   const char *reason = pttBlockReason();
+  portENTER_CRITICAL(&protectionMux);
+  const bool pttOutput = pttCommandActive;
+  portEXIT_CRITICAL(&protectionMux);
   json += String(",\"amp\":\"") + ampStateName() + "\",\"remain\":" + String(ampRemainSeconds()) +
           ",\"power\":" + jsonBool(relayPower) + ",\"soft\":" + jsonBool(relaySoftstart) +
           ",\"ampStartPending\":" + jsonBool(ampStartPending) +
@@ -1277,6 +1491,7 @@ void sendState() {
           ",\"lf\":" + jsonBool(lfBoost) +
           ",\"protect\":" + jsonBool(protectionInput.active) + ",\"protectLatched\":" + jsonBool(protectionLatched) +
           ",\"pttAllowed\":" + jsonBool(reason == nullptr) +
+          ",\"pttOutput\":" + jsonBool(pttOutput) +
           ",\"pttReason\":\"" + (reason ? reason : "") + "\"" +
           ",\"servoCap\":" + String(servoCapPos) + ",\"servoVario\":" + String(servoVarioPos) +
           ",\"servoSwitch\":" + String(servoSwitchPos) + ",\"swMoving\":" + jsonBool(switchMoving) +
@@ -2058,6 +2273,9 @@ void setup() {
   protectionInput.raw = protectionInput.active = digitalRead(protectionInput.pin) == INPUT_ACTIVE_LEVEL;
   if (!initializeCriticalProtectionInterrupts())
     appLogPrintf("protection: GPIO ISR setup failed; outputs remain inhibited");
+  pttMonitorReady = initializePttMonitor();
+  if (!pttMonitorReady)
+    appLogPrintf("PTT monitor: GPIO ISR setup failed; PTT inhibited");
 #if SWITCH_HOME_ENABLED
   pinMode(SWITCH_HOME_PIN, INPUT_PULLUP);
   switchHomeRaw = false;
@@ -2065,8 +2283,18 @@ void setup() {
   switchHomeSince = millis();
 #endif
 
+  powerHistoryStorageOk = prefs.begin(PREFS_NAMESPACE, false);
+  const bool historyKnown = powerHistoryStorageOk && loadPowerHistory();
+  if (!historyKnown || powerHistoryFlags != 0) {
+    // A missing or invalid record is indistinguishable from lost history.
+    // Restore only fan power; PTT, anode and HV remain inhibited.
+    pttCooling.markUnknown();
+    setAmpState(AMP_COOLING);
+    setRelay(RELAY_POWER_PIN, true);
+    relayPower = true;
+    appLogPrintf("amp: restoring cooling after restart");
+  }
   if (MEASUREMENTS_ENABLED) measurements.begin(measurementConfig);
-  prefs.begin(PREFS_NAMESPACE, false);
   loadMeasurementCalibration();
   appLogBegin(prefs.getBool("logging", false));
   appLogPrintf("boot: API %d, reset reason %d", WWW_API_VERSION, static_cast<int>(esp_reset_reason()));
@@ -2118,6 +2346,7 @@ void setup() {
 }
 
 void loop() {
+  updatePttCooling();
   updateCriticalProtection();
   measurements.update(millis());
   updateCriticalProtection();

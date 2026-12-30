@@ -44,6 +44,8 @@ def tests():
         body = body_for(text, name) or ""
         checks.append((not forbidden.search(body),
                        f"ISR {name} has no I2C, logging, flash, allocation, or blocking calls"))
+        if name not in ("criticalProtectionISR", "externalProtectionISR"):
+            continue
         ptt = re.search(r"GPIO\.out_w1ts\s*=\s*BIT\s*\(\s*RELAY_PTT_AVAILABLE_PIN\s*\)", body)
         hv = re.search(r"GPIO\.out1_w1ts\.val\s*=\s*BIT\s*\(\s*RELAY_3000V_TO_TUBE_PIN\s*-\s*32\s*\)", body)
         checks.append((bool(ptt and hv and ptt.start() < hv.start()),

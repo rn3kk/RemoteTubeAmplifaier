@@ -68,6 +68,20 @@ int main() {
   cooling.beginConservativeCooling(1140000);
   assert(cooling.remainingMs(1140000) == 0);
 
+  // TX ends partway through a millisecond: rounded-up end is initially
+  // ahead of millis(), including when that rounding crosses uint32_t wrap.
+  const uint64_t endTimesUs[] = {100001ULL, uint64_t(UINT32_MAX) * 1000ULL + 1ULL};
+  for (uint64_t endUs : endTimesUs) {
+    PttCooling fractional;
+    fractional.setTxActive();
+    const uint32_t endMs = static_cast<uint32_t>(endUs / 1000ULL + (endUs % 1000ULL != 0));
+    fractional.setTxInactive(endMs);
+    assert(fractional.remainingMs(static_cast<uint32_t>(endUs / 1000ULL)) == 240000);
+    assert(fractional.remainingMs(static_cast<uint32_t>((endUs + 239999999ULL) / 1000ULL)) > 0);
+    assert(fractional.remainingMs(static_cast<uint32_t>((endUs + 240000000ULL) / 1000ULL)) > 0);
+    assert(fractional.remainingMs(endMs + uint32_t(240000)) == 0);
+  }
+
   PttCooling lostBeforeTx;
   lostBeforeTx.markUnknown();
   lostBeforeTx.setNoTxHistory();

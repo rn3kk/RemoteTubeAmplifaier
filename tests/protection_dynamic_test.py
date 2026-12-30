@@ -43,7 +43,7 @@ def extract_function(source, name):
     raise RuntimeError("unclosed production function: " + name)
 
 source = SOURCE.read_text(encoding="utf-8")
-names = ["criticalProtectionISR", "externalProtectionISR",
+names = ["releasePttCommand", "criticalProtectionISR", "externalProtectionISR", "pttMonitorISR",
          "initializeCriticalProtectionInterrupts", "setRelay",
          "updateCriticalProtection", "handleProtectionReset"]
 functions = "\n\n".join(extract_function(source, name) for name in names)
@@ -105,7 +105,13 @@ void setPin(int pin, int level) {
 #define portEXIT_CRITICAL_ISR(mux) ((void)(mux))
 const int RELAY_ACTIVE_LEVEL = LOW, RELAY_PTT_AVAILABLE_PIN = 15;
 const int RELAY_3000V_TO_TUBE_PIN = 42, INA_CRITICAL_PIN = 16;
-const int INPUT_PROTECTION_PIN = 43, INPUT_ACTIVE_LEVEL = LOW;
+const int INPUT_PROTECTION_PIN = 43, INPUT_ACTIVE_LEVEL = LOW, PTT_MONITOR_PIN = 17;
+const uint32_t POWER_HISTORY_ON = 1, POWER_HISTORY_COOLING = 2;
+bool pttMonitorReady = true, powerHistoryStorageOk = true, powerHistoryValid = true;
+uint32_t powerHistoryFlags = POWER_HISTORY_ON | POWER_HISTORY_COOLING;
+volatile bool pttCommandActive = false, pttCommandStarted = false, pttCommandEnded = false;
+volatile uint64_t pttCommandEndUs = 0;
+int64_t esp_timer_get_time() { return static_cast<int64_t>(mockNow) * 1000; }
 const uint8_t PROTECTION_CAUSE_CRITICAL_GPIO = 0x01, PROTECTION_CAUSE_EXTERNAL_GPIO = 0x02;
 const uint16_t PROTECTION_CAUSE_GPIO16 = 1u << 14, PROTECTION_CAUSE_GPIO43 = 1u << 15;
 bool protectionLatched = false, criticalUnknown = false, protectionInterruptsReady = false;
@@ -171,6 +177,10 @@ static void resetState() {
   protectionLatched=false; criticalCauses=0; criticalUnknown=false;
   protectionIsrReasons=0; pendingProtectionIsrReasons=0; protectionGeneration=0;
   protectionInterruptsReady=false; registered16=nullptr; registered43=nullptr;
+  pttMonitorReady=true; powerHistoryStorageOk=true; powerHistoryValid=true;
+  powerHistoryFlags=POWER_HISTORY_ON | POWER_HISTORY_COOLING;
+  pttCommandActive=false; pttCommandStarted=false; pttCommandEnded=false;
+  setPin(PTT_MONITOR_PIN,LOW);
   failInstall=false; failHandlerPin=-1; setPin(16,HIGH); setPin(43,HIGH);
   GPIO.status=0; GPIO.status1.val=0; outputHigh=0; outputLowWrites=0;
   criticalExitCount=0; injectOnCriticalExit=0; sendErrorCount=0; lastError.clear();
@@ -228,6 +238,30 @@ static void testResetRaceCannotEnergize() {
   assert(protectionLatched && (criticalCauses&PROTECTION_CAUSE_GPIO43));
   assert(isOff(15) && isOff(42));
 }
+static void testPttRequestAndDurableMarker() {
+  resetState(); assert(initializeCriticalProtectionInterrupts());
+  powerHistoryFlags=POWER_HISTORY_ON;
+  assert(!setRelay(15,true) && isOff(15));
+  powerHistoryFlags=POWER_HISTORY_ON | POWER_HISTORY_COOLING;
+  powerHistoryValid=false;
+  assert(!setRelay(15,true) && isOff(15));
+  powerHistoryValid=true;
+  powerHistoryStorageOk=false;
+  assert(!setRelay(15,true) && isOff(15));
+  powerHistoryStorageOk=true;
+  setPin(PTT_MONITOR_PIN,HIGH);
+  assert(!setRelay(15,true) && isOff(15));
+  setPin(PTT_MONITOR_PIN,LOW);
+  assert(setRelay(15,true) && !isOff(15) && pttCommandActive);
+  setPin(PTT_MONITOR_PIN,HIGH);
+  pttMonitorISR(nullptr);
+  assert(isOff(15) && !pttCommandActive && pttCommandEnded);
+  setPin(PTT_MONITOR_PIN,LOW);
+  assert(setRelay(15,true));
+  criticalProtectionISR(nullptr);
+  assert(isOff(15) && isOff(42) && !pttCommandActive);
+  assert(!setRelay(15,true));
+}
 static void testWrongCoreResetRejected() {
   resetState(); assert(initializeCriticalProtectionInterrupts());
   protectionLatched=true; currentCore++;
@@ -239,6 +273,7 @@ int main() {
   testRepeatedEventsAndCauses();
   testResetRaceCannotEnergize();
   testWrongCoreResetRejected();
+  testPttRequestAndDurableMarker();
   std::puts("Stage 03 dynamic protection tests passed");
 }
 """

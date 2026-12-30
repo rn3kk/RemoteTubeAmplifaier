@@ -44,12 +44,13 @@ def extract_function(source, name):
 ino = INO.read_text(encoding="utf-8")
 switch = SWITCH.read_text(encoding="utf-8")
 names = ["startRetune", "retuneServos", "updateCriticalProtection",
-         "pttBlockReason", "updatePtt", "setAmpState", "ampPowerOff", "coolingSeconds"]
+         "updatePttCooling", "pttBlockReason", "updatePtt", "setAmpState", "ampPowerOff", "coolingSeconds"]
 functions = [extract_function(ino, n) for n in names]
 functions += [extract_function(switch, "enqueueSwitchCommand"),
               extract_function(switch, "cancelSwitchQueue")]
 
 prefix = r"""
+#include "PttCooling.h"
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -66,7 +67,21 @@ const int TUNE_POS_MAX=2162, RELAY_PTT_AVAILABLE_PIN=15, RELAY_3000V_TO_TUBE_PIN
 const int RELAY_220V_TO_ANOD_PIN=41, RELAY_LF_BOOST_PIN=40, RELAY_POWER_PIN=39;
 const int RELAY_SOFTSTART_PIN=38, SWITCH_QUEUE_CAPACITY=16, PTT_RELEASE_MS=30;
 const uint32_t COOLDOWN_MS=240000;
-const int INA_CRITICAL_PIN=16, INPUT_PROTECTION_PIN=43;
+const int INA_CRITICAL_PIN=16, INPUT_PROTECTION_PIN=43, PTT_MONITOR_PIN=17;
+const uint32_t POWER_HISTORY_ON=1u, POWER_HISTORY_COOLING=2u;
+#define BIT(pin) (uint32_t(1u) << (pin))
+struct MockGpio { uint32_t in=0xffffffffu; } GPIO;
+PttCooling pttCooling;
+volatile bool pttCommandActive=false, pttCommandStarted=false, pttCommandEnded=false;
+volatile uint64_t pttCommandEndUs=0;
+bool pttMonitorReady=true, powerHistoryStorageOk=true, powerHistoryValid=true;
+uint32_t powerHistoryFlags=POWER_HISTORY_ON | POWER_HISTORY_COOLING;
+bool failPowerHistoryWrite=false; int durableWriteCount=0;
+bool storePowerHistory(uint32_t flags) {
+  ++durableWriteCount;
+  if (!powerHistoryStorageOk || failPowerHistoryWrite) return false;
+  powerHistoryFlags=flags; powerHistoryValid=true; return true;
+}
 uint32_t mockNow=100;
 uint32_t millis() { return mockNow; }
 int constrain(int value,int low,int high) { return value<low?low:(value>high?high:value); }
@@ -110,7 +125,13 @@ struct MockMeasurements {
   bool readCriticalFlags() { return true; }
 } measurements;
 bool setRelay(int pin,bool on) {
-  if (pin==RELAY_PTT_AVAILABLE_PIN) relayPttAvailable=on;
+  if (pin==RELAY_PTT_AVAILABLE_PIN) {
+    bool enabled=on && pttMonitorReady && (GPIO.in & BIT(PTT_MONITOR_PIN))==0 &&
+      powerHistoryStorageOk && powerHistoryValid &&
+      (powerHistoryFlags & (POWER_HISTORY_ON | POWER_HISTORY_COOLING)) ==
+        (POWER_HISTORY_ON | POWER_HISTORY_COOLING);
+    relayPttAvailable=enabled; pttCommandActive=enabled; return enabled;
+  }
   if (pin==RELAY_3000V_TO_TUBE_PIN) relayHv=on;
   if (pin==RELAY_220V_TO_ANOD_PIN) relayAnodePsu=on;
   if (pin==RELAY_LF_BOOST_PIN) lfBoost=on;
@@ -120,7 +141,7 @@ bool setRelay(int pin,bool on) {
 }
 void updatePtt();
 void cancelSwitchQueue(const char *reason);
-void setPin(int pin,int level) { pinLevel[pin]=level; }
+void setPin(int pin,int level) { pinLevel[pin]=level; if(pin==PTT_MONITOR_PIN) { if(level==LOW) GPIO.in &= ~BIT(pin); else GPIO.in |= BIT(pin); } }
 """
 tests = r"""
 static void resetHarness() {
@@ -130,6 +151,12 @@ static void resetHarness() {
   capRetune.moving=false; capRetune.failed=false; varioRetune.moving=false; varioRetune.failed=false;
   servoCalls.clear(); switchQueueCount=0; switchHomePending=false; switchShutdownReturnPending=false;
   measurements.flags=0; pttOffSince=0;
+  pttMonitorReady=true; powerHistoryStorageOk=true; powerHistoryValid=true;
+  powerHistoryFlags=POWER_HISTORY_ON | POWER_HISTORY_COOLING;
+  failPowerHistoryWrite=false; durableWriteCount=0;
+  pttCommandActive=false; pttCommandStarted=false; pttCommandEnded=false;
+  pttCommandEndUs=0; pttCooling=PttCooling();
+  setPin(PTT_MONITOR_PIN,HIGH);
 }
 static void tripProtection() {
   pinLevel[INPUT_PROTECTION_PIN]=0;
@@ -159,6 +186,50 @@ static void testProtectionDoesNotRejectOrCancelQueue() {
   assert(switchQueueCount==2);
   assert(switchQueue[1].type==SWITCH_CMD_NEXT);
 }
+static void testPttRequiresRequestAndMonitorReady() {
+  resetHarness();
+  setPin(PTT_MONITOR_PIN,LOW);
+  updatePtt();
+  assert(relayPttAvailable && pttCommandActive);
+  pttMonitorReady=false;
+  updatePtt();
+  assert(!relayPttAvailable && !pttCommandActive);
+}
+static void testPttPersistsCoolingMarkerBeforeEnable() {
+  resetHarness();
+  powerHistoryFlags=POWER_HISTORY_ON;
+  setPin(PTT_MONITOR_PIN,LOW);
+  updatePtt();
+  assert(durableWriteCount==1);
+  assert(powerHistoryFlags==(POWER_HISTORY_ON | POWER_HISTORY_COOLING));
+  assert(relayPttAvailable && pttCommandActive);
+}
+static void testPttStorageWriteFailureAndRebootCooling() {
+  resetHarness();
+  powerHistoryFlags=POWER_HISTORY_ON;
+  failPowerHistoryWrite=true;
+  setPin(PTT_MONITOR_PIN,LOW);
+  updatePtt();
+  assert(!relayPttAvailable && !pttCommandActive);
+  assert(durableWriteCount==1);
+  failPowerHistoryWrite=false;
+  pttCooling=PttCooling();
+  ampState=AMP_COOLING;
+  assert(coolingSeconds()==240);
+  mockNow += 239999;
+  assert(coolingSeconds()==1);
+  ++mockNow;
+  assert(coolingSeconds()==0);
+}
+static void testPttOffImmediatelyDisablesRelay() {
+  resetHarness();
+  setPin(PTT_MONITOR_PIN,LOW);
+  updatePtt();
+  assert(relayPttAvailable);
+  setPin(PTT_MONITOR_PIN,HIGH);
+  updatePtt();
+  assert(!relayPttAvailable && !pttCommandActive);
+}
 static void testProtectionAndShutdownSequence() {
   resetHarness();
   assert(enqueueSwitchCommand(SWITCH_CMD_NEXT,0));
@@ -179,7 +250,11 @@ int main() {
   testProtectionDoesNotStopCapAndVarioMotion();
   testProtectionDoesNotRejectOrCancelQueue();
   testProtectionAndShutdownSequence();
-  std::puts("Stage 04 dynamic production-function tests passed");
+  testPttRequiresRequestAndMonitorReady();
+  testPttPersistsCoolingMarkerBeforeEnable();
+  testPttStorageWriteFailureAndRebootCooling();
+  testPttOffImmediatelyDisablesRelay();
+  std::puts("Stage 06 PTT, storage, cooling, protection host tests passed");
 }
 """
 with tempfile.TemporaryDirectory(prefix="stage04-") as temp_dir:
@@ -188,5 +263,5 @@ with tempfile.TemporaryDirectory(prefix="stage04-") as temp_dir:
     cpp.write_text(prefix + "\n\n" + "\n\n".join(functions) + "\n\n" + tests,
                    encoding="utf-8")
     subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                    str(cpp), "-o", str(binary)], check=True)
+                    str(cpp), "-I", str(ROOT / "esp32-backend"), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

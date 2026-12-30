@@ -336,7 +336,7 @@ function showAmp(s) {
   chip('c-psu', s.anodePsu ? 'on' : '', 'Анодный БП: ' + (s.anodePsu ? 'вкл' : 'выкл'));
   chip('c-anode', s.anode ? 'on' : '', 'Анодное 3000 В: ' + (s.anode ? 'вкл' : 'выкл'));
   chip('c-lf', s.lf ? 'on' : '', 'Подстёжка НЧ: ' + (s.lf ? 'вкл' : 'выкл'));
-  chip('c-ptt', s.pttAllowed ? 'on' : '', 'PTT: ' + (s.pttAllowed ? 'готов' : 'запрещён'));
+  chip('c-ptt', s.pttOutput ? 'on' : '', 'Реле PTT: ' + (s.pttOutput ? 'вкл' : 'выкл'));
   chip('c-prot', s.protectLatched || s.protect ? 'bad' : 'on', 'Защита: ' + (s.protectLatched ? 'сработала' : s.protect ? 'сигнал' : 'норма'));
   $('txallow').className = s.pttAllowed ? 'ok' : '';
   $('txallow').textContent = s.pttAllowed ? 'PTT разрешён' : 'PTT запрещён: ' + s.pttReason;
