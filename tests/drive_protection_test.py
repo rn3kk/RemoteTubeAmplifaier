@@ -75,6 +75,8 @@ PttCooling pttCooling;
 volatile bool pttCommandActive=false, pttCommandStarted=false, pttCommandEnded=false;
 volatile uint64_t pttCommandEndUs=0;
 bool pttMonitorReady=true, powerHistoryStorageOk=true, powerHistoryValid=true;
+bool screenCalibrationStorageFault=false;
+volatile bool screenCalibrationTx=false;
 uint32_t powerHistoryFlags=POWER_HISTORY_ON | POWER_HISTORY_COOLING;
 bool failPowerHistoryWrite=false; int durableWriteCount=0;
 bool storePowerHistory(uint32_t flags) {
@@ -104,6 +106,7 @@ std::vector<ServoCall> servoCalls;
 void setServoPosition(int id,int target) { servoCalls.push_back({id,target}); }
 uint32_t pttOffSince=0;
 bool relayPttAvailable=true, relayHv=true, relayAnodePsu=true, relayPower=true;
+void releasePttCommand() { pttCommandActive=false; pttCommandEnded=true; relayPttAvailable=false; }
 bool relaySoftstart=true, lfBoost=true, protectionLatched=false;
 bool switchShutdownReturnPending=false, switchHomePending=false, ampStartPending=false;
 int switchQueueCount=0;
@@ -123,6 +126,8 @@ struct MockMeasurements {
   uint16_t takeCriticalFlags() { uint16_t result=flags; flags=0; return result; }
   bool configured() const { return true; }
   bool readCriticalFlags() { return true; }
+  bool anodeLimitReady() const { return true; }
+  bool calibrationTransactionPending() const { return false; }
 } measurements;
 bool setRelay(int pin,bool on) {
   if (pin==RELAY_PTT_AVAILABLE_PIN) {
@@ -152,6 +157,7 @@ static void resetHarness() {
   servoCalls.clear(); switchQueueCount=0; switchHomePending=false; switchShutdownReturnPending=false;
   measurements.flags=0; pttOffSince=0;
   pttMonitorReady=true; powerHistoryStorageOk=true; powerHistoryValid=true;
+  screenCalibrationStorageFault=false; screenCalibrationTx=false;
   powerHistoryFlags=POWER_HISTORY_ON | POWER_HISTORY_COOLING;
   failPowerHistoryWrite=false; durableWriteCount=0;
   pttCommandActive=false; pttCommandStarted=false; pttCommandEnded=false;
@@ -230,6 +236,15 @@ static void testPttOffImmediatelyDisablesRelay() {
   updatePtt();
   assert(!relayPttAvailable && !pttCommandActive);
 }
+
+static void testCalibrationStorageFaultBlocksOrdinaryPtt() {
+  resetHarness();
+  screenCalibrationStorageFault=true;
+  setPin(PTT_MONITOR_PIN,LOW);
+  assert(pttBlockReason()!=nullptr);
+  updatePtt();
+  assert(!relayPttAvailable && !pttCommandActive);
+}
 static void testProtectionAndShutdownSequence() {
   resetHarness();
   assert(enqueueSwitchCommand(SWITCH_CMD_NEXT,0));
@@ -248,6 +263,7 @@ static void testProtectionAndShutdownSequence() {
 }
 int main() {
   testProtectionDoesNotStopCapAndVarioMotion();
+  testCalibrationStorageFaultBlocksOrdinaryPtt();
   testProtectionDoesNotRejectOrCancelQueue();
   testProtectionAndShutdownSequence();
   testPttRequiresRequestAndMonitorReady();

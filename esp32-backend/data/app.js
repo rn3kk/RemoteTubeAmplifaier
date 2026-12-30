@@ -1,4 +1,4 @@
-const API_VERSION = 16;  // должна совпадать с WWW_API_VERSION в прошивке
+const API_VERSION = 17;  // должна совпадать с WWW_API_VERSION в прошивке
 const TUNE_MAX = 2162;  // КПЕ и вариометр: 190° = 180° + 10° запас на проворот
 const MAX_FOR = {cap: TUNE_MAX, vario: TUNE_MAX};
 const STEPS = [-100, -10, -1, 1, 10, 100];
@@ -428,7 +428,13 @@ function showMeasurements(m) {
   $("measurement-reason").textContent = messages.length ? "Причина: " + messages.join(", ") :
     "Линия CRITICAL и внешняя защёлка не проверены";
   $("measurement-reset").disabled = !state || !state.protectLatched;
-  $("measurement-save").disabled = !m || measurementSaving;
+  const calRunning = m && m.calibrationState >= 1 && m.calibrationState <= 3;
+  $("screen-calibration-start").disabled = !m || calRunning || (m.calibrationFault && !m.calibrationRetry);
+  $("screen-calibration-cancel").disabled = !calRunning;
+  $("screen-calibration-recover").hidden = !m || m.calibrationRecovery === null;
+  const calStates = ["Калибровка не запущена", "Установление режима", "Измерение", "Отключение PTT", "Калибровка завершена", "Ошибка калибровки"];
+  $("screen-calibration-status").textContent = !m ? "Нет данных" : m.calibrationFault ? (m.calibrationRetry ? "Повторите первую калибровку; передача заблокирована" : "Ошибка сохранения или защиты; передача заблокирована") : (calStates[m.calibrationState] || "Нет данных");
+  $("measurement-save").disabled = !m || measurementSaving || calRunning;
   if (m && !measurementDirty && !measurementSaving) {
     $("offset-anode").value = m.anodeOffset;
     $("offset-screen").value = m.screenOffset;
@@ -465,6 +471,23 @@ async function saveMeasurements(event) {
     $("measurement-save").disabled = !state || !state.measurements;
   }
 }
+function startScreenCalibration() {
+  if (!$("screen-calibration-no-rf").checked) {
+    $("screen-calibration-status").textContent = "Подтвердите отсутствие входного ВЧ-сигнала";
+    return;
+  }
+  command("/api/measurements/screen-calibration?action=start&noRf=1");
+}
+function recoverScreenCalibration() {
+  const value = state && state.measurements && state.measurements.calibrationRecovery;
+  if (value === null || value === undefined) return;
+  if (confirm("Выключите усилитель. Проверить сохранённый ток " + value + " мА и восстановить его для защиты?"))
+    command("/api/measurements/screen-calibration?action=recover&confirm=1");
+}
+$("screen-calibration-recover").addEventListener("click", recoverScreenCalibration);
+function cancelScreenCalibration() { command("/api/measurements/screen-calibration?action=cancel"); }
+$("screen-calibration-start").addEventListener("click", startScreenCalibration);
+$("screen-calibration-cancel").addEventListener("click", cancelScreenCalibration);
 function resetMeasurementProtection() { command("/api/protection/reset"); }
 $("measurement-form").addEventListener("input", measurementFormChanged);
 $("measurement-form").addEventListener("submit", saveMeasurements);

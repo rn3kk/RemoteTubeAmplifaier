@@ -54,6 +54,13 @@
     </div>
     <div class="measurement-status"><div class="measurement-status-text"><strong id="measurement-protection">Защита INA3221 не настроена</strong><span id="measurement-reason">Состояние CRITICAL неизвестно</span></div><button type="button" id="measurement-reset" disabled>Сбросить защиту</button></div>
     <div class="measurement-devices"><span id="measurement-ina3221">INA3221: нет данных</span><span id="measurement-ina226">INA226: нет данных</span></div>
+    <div class="actions">
+      <label><input type="checkbox" id="screen-calibration-no-rf"> Подтверждаю отсутствие входного ВЧ-сигнала</label>
+      <button type="button" id="screen-calibration-start">Калибровать ток покоя</button>
+      <button type="button" id="screen-calibration-cancel" disabled>Отменить</button>
+      <button type="button" id="screen-calibration-recover" hidden>Проверить сохранённый ток</button>
+      <span id="screen-calibration-status" role="status">Калибровка не запущена</span>
+    </div>
     <details class="measurement-settings"><summary>Коррекция измерений</summary>
       <p class="measurement-caption">Поправки прибавляются к измеренным значениям. Холостой ток второй сетки вычитается после поправки; пустое поле означает, что он не задан.</p>
       <form id="measurement-form">

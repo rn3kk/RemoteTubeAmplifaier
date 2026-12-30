@@ -108,6 +108,9 @@ const int RELAY_3000V_TO_TUBE_PIN = 42, INA_CRITICAL_PIN = 16;
 const int INPUT_PROTECTION_PIN = 43, INPUT_ACTIVE_LEVEL = LOW, PTT_MONITOR_PIN = 17;
 const uint32_t POWER_HISTORY_ON = 1, POWER_HISTORY_COOLING = 2;
 bool pttMonitorReady = true, powerHistoryStorageOk = true, powerHistoryValid = true;
+volatile bool screenCalibrationTx=false, screenCalibrationTimedOut=false, screenCalibrationInputInterrupted=false;
+volatile uint64_t screenCalibrationDeadlineUs=0;
+bool screenCalibrationStorageFault=false;
 uint32_t powerHistoryFlags = POWER_HISTORY_ON | POWER_HISTORY_COOLING;
 volatile bool pttCommandActive = false, pttCommandStarted = false, pttCommandEnded = false;
 volatile uint64_t pttCommandEndUs = 0;
@@ -154,6 +157,7 @@ struct MockMeasurements {
   MeasurementValue screenRaw() const { return {}; }
   bool anodeLimitReady() const { return true; }
   bool screenLimitReady() const { return true; }
+  bool calibrationTransactionPending() const { return false; }
 } measurements;
 struct MeasurementCalibration { float anodeOffset=0, screenOffset=0, screenIdle=0; uint32_t idleValid=0; };
 MeasurementCalibration measurementCalibration;
@@ -185,6 +189,8 @@ static void resetState() {
   GPIO.status=0; GPIO.status1.val=0; outputHigh=0; outputLowWrites=0;
   criticalExitCount=0; injectOnCriticalExit=0; sendErrorCount=0; lastError.clear();
   requestPttEnable=false; relayHv=true; relayPttAvailable=true;
+  screenCalibrationTx=false; screenCalibrationTimedOut=false; screenCalibrationInputInterrupted=false;
+  screenCalibrationDeadlineUs=0; screenCalibrationStorageFault=false;
   currentCore=1; protectionInterruptCore=-1;
   measurements.flags=0; measurements.enabled=true; measurements.readOk=true;
 }

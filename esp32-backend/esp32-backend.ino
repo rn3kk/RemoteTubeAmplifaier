@@ -18,6 +18,9 @@
 #include "SwitchLogic.h"
 #include "Measurements.h"
 #include "PttCooling.h"
+#include "ScreenCalibration.h"
+#include "CheckedPreferences.h"
+#include <driver/gptimer.h>
 #include <esp_timer.h>
 #include <esp_system.h>
 #include <driver/gpio.h>
@@ -74,7 +77,7 @@ const int PTT_MONITOR_PIN = 17;           // PC817, active LOW: transceiver requ
 const int RELAY_PTT_AVAILABLE_PIN = 15;  // реле 6: разрешение PTT (PTT_IS_AVAILABLE), NO в цепи запроса
 
 // Версия API для файлов веб-страницы: страница сверяет её со своей и предупреждает о расхождении
-const int WWW_API_VERSION = 16;
+const int WWW_API_VERSION = 17;
 
 // Опрос включён по запросу; номиналы и полярность требуют стендовой проверки.
 const bool MEASUREMENTS_ENABLED = true;
@@ -96,6 +99,9 @@ struct MeasurementCalibration {
   uint32_t idleValid;
 };
 MeasurementCalibration measurementCalibration = {};
+MeasurementCalibration screenCalibrationRecovery = {};
+bool screenCalibrationRecoveryAvailable = false;
+bool screenCalibrationRetryAvailable = false;
 
 TciSettings tciSettings;
 bool tciAvailable = false;
@@ -263,7 +269,17 @@ volatile bool pttCommandStarted = false;
 volatile bool pttCommandEnded = false;
 volatile uint64_t pttCommandEndUs = 0;
 bool pttMonitorReady = false;
+bool screenCalibrationTimerReady = false;
 PttCooling pttCooling;
+ScreenCalibration screenCalibration;
+gptimer_handle_t screenCalibrationTimer = nullptr;
+volatile bool screenCalibrationTx = false;
+volatile bool screenCalibrationTimedOut = false;
+volatile bool screenCalibrationInputInterrupted = false;
+volatile uint64_t screenCalibrationDeadlineUs = 0;
+volatile uint64_t screenCalibrationTimerHeartbeatUs = 0;
+bool screenCalibrationStorageFault = false;
+uint32_t screenCalibrationGeneration = 0;
 enum SwitchOperation { SWITCH_OP_IDLE, SWITCH_OP_HOME_ALIGN, SWITCH_OP_HOME_SCAN,
                        SWITCH_OP_HOME_CHECK, SWITCH_OP_MOVE, SWITCH_OP_ZERO };
 enum SwitchCommandType { SWITCH_CMD_POSITION, SWITCH_CMD_NEXT, SWITCH_CMD_PREVIOUS,
@@ -707,6 +723,36 @@ void IRAM_ATTR releasePttCommand() {
   }
 }
 
+bool IRAM_ATTR screenCalibrationTimerISR(gptimer_handle_t, const gptimer_alarm_event_data_t *, void *) {
+  portENTER_CRITICAL_ISR(&protectionMux);
+  screenCalibrationTimerHeartbeatUs = static_cast<uint64_t>(esp_timer_get_time());
+  if (screenCalibrationTx && screenCalibrationTimerHeartbeatUs >= screenCalibrationDeadlineUs) {
+    screenCalibrationTimedOut = true;
+    screenCalibrationTx = false;
+    releasePttCommand();
+  }
+  portEXIT_CRITICAL_ISR(&protectionMux);
+  return false;
+}
+
+bool initializeScreenCalibrationTimer() {
+  gptimer_config_t config = {};
+  config.clk_src = GPTIMER_CLK_SRC_DEFAULT;
+  config.direction = GPTIMER_COUNT_UP;
+  config.resolution_hz = 1000000;
+  if (gptimer_new_timer(&config, &screenCalibrationTimer) != ESP_OK) return false;
+  gptimer_event_callbacks_t callbacks = {};
+  callbacks.on_alarm = screenCalibrationTimerISR;
+  gptimer_alarm_config_t alarm = {};
+  alarm.alarm_count = 10000;
+  alarm.reload_count = 0;
+  alarm.flags.auto_reload_on_alarm = true;
+  return gptimer_register_event_callbacks(screenCalibrationTimer, &callbacks, nullptr) == ESP_OK &&
+      gptimer_set_alarm_action(screenCalibrationTimer, &alarm) == ESP_OK &&
+      gptimer_enable(screenCalibrationTimer) == ESP_OK &&
+      gptimer_start(screenCalibrationTimer) == ESP_OK;
+}
+
 void IRAM_ATTR criticalProtectionISR(void *) {
   portENTER_CRITICAL_ISR(&protectionMux);
   GPIO.out_w1ts = BIT(RELAY_PTT_AVAILABLE_PIN);
@@ -731,8 +777,12 @@ void IRAM_ATTR externalProtectionISR(void *) {
 
 void IRAM_ATTR pttMonitorISR(void *) {
   portENTER_CRITICAL_ISR(&protectionMux);
-  if ((GPIO.in & BIT(PTT_MONITOR_PIN)) != 0)
+  if (screenCalibrationTx) {
+    screenCalibrationInputInterrupted = true;
     releasePttCommand();
+  } else if ((GPIO.in & BIT(PTT_MONITOR_PIN)) != 0) {
+    releasePttCommand();
+  }
   portEXIT_CRITICAL_ISR(&protectionMux);
 }
 
@@ -868,7 +918,12 @@ bool setRelay(int pin, bool on) {
     const bool historyReady = powerHistoryStorageOk && powerHistoryValid &&
       (powerHistoryFlags & (POWER_HISTORY_ON | POWER_HISTORY_COOLING)) ==
         (POWER_HISTORY_ON | POWER_HISTORY_COOLING);
-    const bool enabled = on && !protectionActive && requestActive && historyReady;
+    const bool calibrationRequest = screenCalibrationTx && !screenCalibrationTimedOut &&
+      !screenCalibrationInputInterrupted &&
+      (GPIO.in & BIT(PTT_MONITOR_PIN)) != 0 &&
+      (GPIO.status & BIT(PTT_MONITOR_PIN)) == 0 &&
+      static_cast<uint64_t>(esp_timer_get_time()) < screenCalibrationDeadlineUs;
+    const bool enabled = on && !protectionActive && (screenCalibrationTx ? calibrationRequest : requestActive) && historyReady;
     if (enabled) {
       GPIO.out_w1tc = BIT(RELAY_PTT_AVAILABLE_PIN);
       if (!pttCommandActive) {
@@ -932,6 +987,10 @@ const char *automaticBlockReason() {
 
 // Почему PTT сейчас запрещён; nullptr - разрешён
 const char *pttBlockReason() {
+  if (screenCalibrationStorageFault || measurements.calibrationTransactionPending())
+    return "не подтверждены настройки защиты сетки";
+  if (screenCalibrationTx)
+    return "идёт калибровка тока сетки";
   if (ampState == AMP_OFF)
     return "усилитель выключен";
   if (ampState == AMP_SOFTSTART)
@@ -979,6 +1038,17 @@ const char *pttBlockReason() {
 // Relay 6 closes the amplifier PTT only while the request and all permits
 // are present. The protected GPIO write rechecks the request and protection.
 void updatePtt() {
+  if (screenCalibrationTx) {
+    if (ampState != AMP_READY || protectionLatched || protectionIsrReasons != 0 || lfSwitching ||
+        !relayHv || !measurements.anodeLimitReady()) {
+      portENTER_CRITICAL(&protectionMux);
+      screenCalibrationTx = false;
+      releasePttCommand();
+      portEXIT_CRITICAL(&protectionMux);
+    }
+    updatePttCooling();
+    return;
+  }
   bool allowed = pttBlockReason() == nullptr;
   if (allowed && (GPIO.in & BIT(PTT_MONITOR_PIN)) == 0 &&
       (powerHistoryFlags & POWER_HISTORY_COOLING) == 0) {
@@ -1417,11 +1487,37 @@ bool validMeasurementCalibration(const MeasurementCalibration &c) {
       (!c.idleValid || (screenSteps > 0 && screenSteps < 4095));
 }
 
+bool setScreenCalibrationPending(bool pending) {
+  const uint32_t value = pending ? 1u : 0u;
+  if (checkedPreferencesSave(prefs, "screen_pending", value) == CheckedSaveResult::Ok) return true;
+  screenCalibrationStorageFault = true;
+  return false;
+}
+
 void loadMeasurementCalibration() {
+  uint32_t pending = 0;
+  const size_t pendingLength = prefs.getBytesLength("screen_pending");
+  const bool pendingRead = pendingLength == sizeof(pending) &&
+      prefs.getBytes("screen_pending", &pending, sizeof(pending)) == sizeof(pending);
+  if (pendingLength != 0 && (!pendingRead || pending != 0))
+    screenCalibrationStorageFault = true;
   MeasurementCalibration stored = {};
-  if (prefs.getBytesLength("measurecal") == sizeof(stored) &&
+  const size_t storedLength = prefs.getBytesLength("measurecal");
+  const bool storedValid = storedLength == sizeof(stored) &&
       prefs.getBytes("measurecal", &stored, sizeof(stored)) == sizeof(stored) &&
-      validMeasurementCalibration(stored)) measurementCalibration = stored;
+      validMeasurementCalibration(stored);
+  if (storedValid) {
+    measurementCalibration = stored;
+    if (screenCalibrationStorageFault && stored.idleValid) {
+      screenCalibrationRecovery = stored;
+      screenCalibrationRecoveryAvailable = true;
+    }
+  }
+  if (screenCalibrationStorageFault && pendingRead && pending == 1 &&
+      !measurementCalibration.idleValid &&
+      (storedLength == 0 || storedValid))
+    screenCalibrationRetryAvailable = true;
+  if (screenCalibrationStorageFault) measurementCalibration.idleValid = 0;
   measurements.setCalibration(measurementCalibration.anodeOffset, measurementCalibration.screenOffset,
                               measurementCalibration.idleValid, measurementCalibration.screenIdle);
 }
@@ -1436,6 +1532,11 @@ bool readCalibrationArgument(const char *name, float &value) {
 }
 
 void handleMeasurementCalibration() {
+  if (screenCalibrationTx || measurements.calibrationTransactionPending() || pttCommandActive ||
+      screenCalibrationStorageFault) {
+    sendError(409, "Передача или калибровка активна, либо состояние памяти не подтверждено");
+    return;
+  }
   MeasurementCalibration next = {};
   if (!readCalibrationArgument("anode", next.anodeOffset) ||
       !readCalibrationArgument("screen", next.screenOffset) ||
@@ -1460,12 +1561,239 @@ void handleMeasurementCalibration() {
     sendError(409, "Сначала устраните причину и сбросьте защиту");
     return;
   }
-  if (prefs.putBytes("measurecal", &next, sizeof(next)) != sizeof(next)) {
-    sendError(500, "Не удалось сохранить настройки");
+  if (checkedPreferencesSave(prefs, "measurecal", next) != CheckedSaveResult::Ok) {
+    screenCalibrationStorageFault = true;
+    sendError(500, "Не удалось проверить сохранение настроек");
     return;
   }
   measurementCalibration = next;
   measurements.setCalibration(next.anodeOffset, next.screenOffset, next.idleValid, next.screenIdle);
+  sendState();
+}
+
+bool screenCalibrationProtectionClear(uint32_t generation) {
+  portENTER_CRITICAL(&protectionMux);
+  const bool clear = generation == protectionGeneration && !protectionLatched &&
+      protectionIsrReasons == 0 && pendingProtectionIsrReasons == 0 &&
+      (GPIO.status & BIT(INA_CRITICAL_PIN)) == 0 &&
+      (GPIO.status1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0 &&
+      (GPIO.in & BIT(INA_CRITICAL_PIN)) != 0 &&
+      (GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) != 0;
+  portEXIT_CRITICAL(&protectionMux);
+  return clear;
+}
+
+bool screenCalibrationRunning() {
+  const ScreenCalibration::State state = screenCalibration.state();
+  return state == ScreenCalibration::State::Settling ||
+      state == ScreenCalibration::State::Sampling || state == ScreenCalibration::State::Release;
+}
+
+void releaseScreenCalibrationPtt() {
+  portENTER_CRITICAL(&protectionMux);
+  screenCalibrationTx = false;
+  releasePttCommand();
+  portEXIT_CRITICAL(&protectionMux);
+  relayPttAvailable = false;
+  updatePttCooling();
+}
+
+void finishScreenCalibration() {
+  releaseScreenCalibrationPtt();
+  relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, false);
+  screenCalibration.confirmReleased();
+  float idle = 0;
+  MeasurementCalibration next = measurementCalibration;
+  const uint32_t generation = screenCalibrationGeneration;
+  bool saved = false;
+  if (screenCalibration.result(idle)) {
+    next.screenIdle = idle;
+    next.idleValid = 1;
+    if (validMeasurementCalibration(next) && !protectionLatched && protectionIsrReasons == 0 &&
+        screenCalibrationProtectionClear(generation) && measurements.setWorkingScreenLimit(idle) == nullptr &&
+        screenCalibrationProtectionClear(generation) &&
+        checkedPreferencesSave(prefs, "measurecal", next) == CheckedSaveResult::Ok) {
+      saved = measurements.commitScreenCalibration(idle);
+      if (saved) measurementCalibration = next;
+      else {
+        screenCalibrationStorageFault = true;
+        screenCalibrationRetryAvailable = false;
+      }
+    } else {
+      screenCalibrationStorageFault = true;
+      screenCalibrationRetryAvailable = false;
+    }
+  }
+  if (saved && screenCalibrationRetryAvailable && screenCalibrationProtectionClear(generation))
+    screenCalibrationStorageFault = false;
+  if (saved && !screenCalibrationProtectionClear(generation))
+    screenCalibrationStorageFault = true;
+  if (!saved && measurements.calibrationTransactionPending() &&
+      (!screenCalibrationStorageFault || screenCalibrationRetryAvailable)) {
+    if (measurements.rollbackScreenCalibration() != nullptr) {
+      screenCalibrationStorageFault = true;
+      screenCalibrationRetryAvailable = false;
+    }
+  }
+  if (!screenCalibrationStorageFault && !setScreenCalibrationPending(false))
+    screenCalibrationStorageFault = true;
+  if (saved && !screenCalibrationProtectionClear(generation)) {
+    screenCalibrationStorageFault = true;
+    setScreenCalibrationPending(true);
+  }
+  if (saved && !screenCalibrationStorageFault) screenCalibrationRetryAvailable = false;
+  if (ampState == AMP_READY && !protectionLatched &&
+      (!screenCalibrationStorageFault || screenCalibrationRetryAvailable))
+    relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, true);
+}
+
+void updateScreenCalibration() {
+  if (!screenCalibrationRunning()) return;
+  if (!screenCalibrationTx || !pttCommandActive || ampState != AMP_READY || !relayHv ||
+      protectionLatched || protectionIsrReasons != 0 || !measurements.anodeLimitReady() ||
+      !measurements.anode().valid || !measurements.screenRaw().valid ||
+      millis() - measurements.anode().sampledAt > 500 || millis() - measurements.screenRaw().sampledAt > 500 ||
+      digitalRead(PTT_MONITOR_PIN) == LOW) {
+    screenCalibration.protection();
+  }
+  screenCalibration.tick(millis());
+  if (screenCalibration.state() == ScreenCalibration::State::Settling ||
+      screenCalibration.state() == ScreenCalibration::State::Sampling) {
+    uint16_t status = 0;
+    if (measurements.readCalibrationStatus(status) != nullptr) {
+      screenCalibration.sensorError();
+    } else {
+      updateCriticalProtection();
+      if (protectionLatched || protectionIsrReasons != 0) screenCalibration.protection();
+      screenCalibration.statusCleared();
+      if ((status & 1u) != 0 && screenCalibration.conversionReady(millis())) {
+        float raw = 0;
+        if (measurements.readCalibrationScreen(raw) != nullptr)
+          screenCalibration.sensorError();
+        else
+          screenCalibration.sample(millis(), raw);
+      }
+    }
+  }
+  if (screenCalibration.state() == ScreenCalibration::State::Release)
+    finishScreenCalibration();
+}
+
+void recoverScreenCalibration() {
+  if (server.arg("confirm") != "1" || !screenCalibrationRecoveryAvailable || ampState != AMP_OFF ||
+      pttCommandActive || digitalRead(PTT_MONITOR_PIN) == LOW || protectionLatched ||
+      protectionIsrReasons != 0 || !measurements.anodeLimitReady()) {
+    sendError(409, "Выключите усилитель и подтвердите проверку сохранённого значения");
+    return;
+  }
+  MeasurementCalibration stored = {};
+  if (prefs.getBytesLength("measurecal") != sizeof(stored) ||
+      prefs.getBytes("measurecal", &stored, sizeof(stored)) != sizeof(stored) ||
+      memcmp(&stored, &screenCalibrationRecovery, sizeof(stored)) != 0 ||
+      !validMeasurementCalibration(stored) || !stored.idleValid) {
+    sendError(409, "Сохранённое значение не подтверждено");
+    return;
+  }
+  const uint32_t generation = protectionGeneration;
+  if (measurements.setWorkingScreenLimit(stored.screenIdle) != nullptr ||
+      !screenCalibrationProtectionClear(generation) ||
+      !measurements.commitScreenCalibration(stored.screenIdle) || !setScreenCalibrationPending(false)) {
+    screenCalibrationStorageFault = true;
+    sendError(500, "Не удалось проверить восстановление");
+    return;
+  }
+  if (!screenCalibrationProtectionClear(generation)) {
+    screenCalibrationStorageFault = true;
+    setScreenCalibrationPending(true);
+    sendError(409, "Защита сработала во время восстановления");
+    return;
+  }
+  measurementCalibration = stored;
+  screenCalibrationStorageFault = false;
+  screenCalibrationRecoveryAvailable = false;
+  sendState();
+}
+
+void handleScreenCalibration() {
+  if (server.arg("action") == "recover") {
+    recoverScreenCalibration();
+    return;
+  }
+  if (server.arg("action") == "cancel") {
+    screenCalibration.cancel();
+    if (screenCalibrationRunning()) finishScreenCalibration();
+    sendState();
+    return;
+  }
+  if (server.arg("action") != "start" || server.arg("noRf") != "1") {
+    sendError(400, "Подтвердите отсутствие входного ВЧ-сигнала");
+    return;
+  }
+  portENTER_CRITICAL(&protectionMux);
+  const uint64_t timerHeartbeat = screenCalibrationTimerHeartbeatUs;
+  const bool timerAlive = timerHeartbeat != 0 &&
+      static_cast<uint64_t>(esp_timer_get_time()) - timerHeartbeat < 100000;
+  portEXIT_CRITICAL(&protectionMux);
+  if (screenCalibrationRunning() || (screenCalibrationStorageFault && !screenCalibrationRetryAvailable) ||
+      !screenCalibrationTimerReady || !timerAlive ||
+      ampState != AMP_READY || !relayHv || protectionLatched || protectionIsrReasons != 0 ||
+      !pttMonitorReady || digitalRead(PTT_MONITOR_PIN) == LOW || pttCommandActive ||
+      !measurements.anodeLimitReady() || !measurements.anode().valid || !measurements.screenRaw().valid ||
+      millis() - measurements.anode().sampledAt > 500 || millis() - measurements.screenRaw().sampledAt > 500) {
+    sendError(409, "Нет условий для калибровки");
+    return;
+  }
+  screenCalibrationGeneration = protectionGeneration;
+  if (!setScreenCalibrationPending(true)) {
+    sendError(500, "Не удалось сохранить признак калибровки");
+    return;
+  }
+  relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, false);
+  if (measurements.setTemporaryScreenLimit() != nullptr) {
+    screenCalibrationStorageFault = true;
+    sendError(500, "Не удалось проверить защитный порог");
+    return;
+  }
+  if (!storePowerHistory(POWER_HISTORY_ON | POWER_HISTORY_COOLING) ||
+      protectionLatched || protectionIsrReasons != 0 ||
+      screenCalibrationGeneration != protectionGeneration || ampState != AMP_READY ||
+      digitalRead(PTT_MONITOR_PIN) == LOW) {
+    if (measurements.rollbackScreenCalibration() != nullptr ||
+        (!screenCalibrationRetryAvailable && !setScreenCalibrationPending(false)))
+      screenCalibrationStorageFault = true;
+    if ((!screenCalibrationStorageFault || screenCalibrationRetryAvailable) && ampState == AMP_READY)
+      relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, true);
+    sendError(409, "Условия изменились во время подготовки");
+    return;
+  }
+  relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, true);
+  if (!relayHv) {
+    if (measurements.rollbackScreenCalibration() != nullptr ||
+        (!screenCalibrationRetryAvailable && !setScreenCalibrationPending(false)))
+      screenCalibrationStorageFault = true;
+    sendError(409, "Анодное напряжение заблокировано");
+    return;
+  }
+  ScreenCalibration::Preconditions conditions = {true, true, true, true, true, true};
+  portENTER_CRITICAL(&protectionMux);
+  screenCalibrationTimedOut = false;
+  screenCalibrationInputInterrupted = false;
+  screenCalibrationDeadlineUs = static_cast<uint64_t>(esp_timer_get_time()) + 4500000ULL;
+  screenCalibrationTx = true;
+  portEXIT_CRITICAL(&protectionMux);
+  relayPttAvailable = setRelay(RELAY_PTT_AVAILABLE_PIN, true);
+  if (!relayPttAvailable || !screenCalibration.start(conditions, millis(), measurementCalibration.screenOffset)) {
+    releaseScreenCalibrationPtt();
+    relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, false);
+    if (measurements.rollbackScreenCalibration() != nullptr ||
+        (!screenCalibrationRetryAvailable && !setScreenCalibrationPending(false)))
+      screenCalibrationStorageFault = true;
+    if ((!screenCalibrationStorageFault || screenCalibrationRetryAvailable) && ampState == AMP_READY)
+      relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, true);
+    sendError(409, "Не удалось включить PTT");
+    return;
+  }
+  updatePttCooling();
   sendState();
 }
 
@@ -1527,7 +1855,12 @@ void sendState() {
           ",\"modulation\":" + (dataValid && tci.radio.modulationValid ? String("\"") + tci.radio.modulation + "\"" : String("null")) + "}}";
   const uint32_t measurementNow = millis();
   json.remove(json.length() - 1);
-  json += String(",\"measurements\":{\"configured\":") + jsonBool(measurements.configured()) +
+  json += String(",\"measurements\":{\"calibrationState\":") + String(static_cast<int>(screenCalibration.state())) +
+          ",\"calibrationError\":" + String(static_cast<int>(screenCalibration.error())) +
+          ",\"calibrationFault\":" + jsonBool(screenCalibrationStorageFault) +
+          ",\"calibrationRetry\":" + jsonBool(screenCalibrationRetryAvailable) +
+          ",\"calibrationRecovery\":" + (screenCalibrationRecoveryAvailable ? String(screenCalibrationRecovery.screenIdle, 3) : String("null")) +
+          ",\"configured\":" + jsonBool(measurements.configured()) +
           ",\"ina226\":\"" + measurements.ina226Status() + "\",\"ina3221\":\"" + measurements.ina3221Status() +
           "\",\"anodeMa\":" + measurementNumber(measurements.anode(), measurementNow, measurementCalibration.anodeOffset) +
           ",\"screenRawMa\":" + measurementNumber(measurements.screenRaw(), measurementNow, measurementCalibration.screenOffset) +
@@ -1692,8 +2025,37 @@ void handleNotFound() {
     server.send(404, "text/plain; charset=utf-8", "Не найдено");
 }
 
+// Upload callbacks run while parsing, before WebServer middleware.
+bool flashBlockedDuringCalibration() {
+  portENTER_CRITICAL(&protectionMux);
+  const bool active = screenCalibrationTx;
+  portEXIT_CRITICAL(&protectionMux);
+  return active;
+}
+
+class PttRequestGuard : public Middleware {
+public:
+  bool run(WebServer &request, Callback next) override {
+    if (!flashBlockedDuringCalibration() || request.method() == HTTP_GET || request.method() == HTTP_HEAD)
+      return next();
+    const String uri = request.uri();
+    const bool writesFlash = uri == "/api/www" || uri == "/api/save" || uri == "/api/reset" ||
+        uri == "/api/points.csv" || uri == "/api/tci" || uri == "/api/control" || uri == "/api/logs";
+    const bool changesMeasurements = uri == "/api/measurements/calibration" || uri == "/api/protection/reset" ||
+        (uri == "/api/measurements/screen-calibration" && request.arg("action") != "cancel");
+    if (!writesFlash && !changesMeasurements) return next();
+    request.send(409, "application/json", "{\"error\":\"PTT active\"}");
+    return false;
+  }
+};
+PttRequestGuard pttRequestGuard;
+
 // Загрузка файлов веб-страницы: каждый пишется во временный файл и подменяет старый
 void handleWwwUpload() {
+  if (flashBlockedDuringCalibration()) {
+    uploadError = "загрузка недоступна во время калибровки";
+    return;
+  }
   HTTPUpload &upload = server.upload();
   if (upload.status == UPLOAD_FILE_START) {
     uploadName = upload.filename;
@@ -2273,6 +2635,7 @@ void setup() {
   protectionInput.raw = protectionInput.active = digitalRead(protectionInput.pin) == INPUT_ACTIVE_LEVEL;
   if (!initializeCriticalProtectionInterrupts())
     appLogPrintf("protection: GPIO ISR setup failed; outputs remain inhibited");
+  screenCalibrationTimerReady = initializeScreenCalibrationTimer();
   pttMonitorReady = initializePttMonitor();
   if (!pttMonitorReady)
     appLogPrintf("PTT monitor: GPIO ISR setup failed; PTT inhibited");
@@ -2316,6 +2679,7 @@ void setup() {
   else
     appLogPrintf("LittleFS mount failed");
 
+  server.addMiddleware(&pttRequestGuard);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/www", HTTP_POST, handleWwwDone, handleWwwUpload);
   server.onNotFound(handleNotFound);
@@ -2336,6 +2700,7 @@ void setup() {
   server.on("/api/power", HTTP_POST, handlePower);
   server.on("/api/protection/reset", HTTP_POST, handleProtectionReset);
   server.on("/api/measurements/calibration", HTTP_POST, handleMeasurementCalibration);
+  server.on("/api/measurements/screen-calibration", HTTP_POST, handleScreenCalibration);
   server.on("/api/servo/scan", HTTP_POST, handleServoScan);
   server.on("/api/servo/id", HTTP_POST, handleServoId);
   server.on("/api/switch/zero", HTTP_POST, handleSwitchZero);
@@ -2349,6 +2714,7 @@ void loop() {
   updatePttCooling();
   updateCriticalProtection();
   measurements.update(millis());
+  updateScreenCalibration();
   updateCriticalProtection();
   updateAutomaticControl();
   updateAmp();
