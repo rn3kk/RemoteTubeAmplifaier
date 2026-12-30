@@ -1,0 +1,95 @@
+#define private public
+#include "../esp32-backend/Measurements.h"
+#undef private
+#include <cassert>
+#include <cstring>
+#include <limits>
+MockWire Wire;
+int main() {
+  Measurements m;
+  m.config_ = {1, 2, 0x41, 0x40, 1, 2, 3, 0.05f, 0.39f, 20, 470, 1, 1, 1, 1};
+  m.configured_ = true; m.ready3221_ = true; m.anodeLimitReady_ = true;
+  m.screenOffset_ = 0.4f;
+  assert(!m.setTemporaryScreenLimit());
+  const uint16_t temporary = Wire.registers[9];
+  assert(temporary == 8544 && !m.screenLimitReady());
+  assert((temporary / 8) * 0.04f / 0.39f + 0.4f < 110.0f);
+  assert((temporary / 8 + 1) * 0.04f / 0.39f + 0.4f >= 110.0f);
+  assert(!m.setWorkingScreenLimit(31.4f));
+  assert(Wire.registers[9] == 7872 && !m.screenLimitReady());
+  assert(!m.commitScreenCalibration(31.3f));
+  assert(m.commitScreenCalibration(31.4f));
+  assert(m.screenLimitReady() && m.offsetValid_ && m.screenIdle_ == 31.4f);
+  assert(m.configureCritical());
+  assert(Wire.registers[9] == 7872);
+  assert((Wire.registers[9] / 8) * 0.04f / 0.39f + 0.4f - 31.4f < 70.0f);
+  assert((Wire.registers[9] / 8 + 1) * 0.04f / 0.39f + 0.4f - 31.4f >= 70.0f);
+  m.config_.screenShuntOhms = 0.04f;
+  m.screenOffset_ = 0;
+  assert(!m.setTemporaryScreenLimit() && Wire.registers[9] == (109u << 3));
+  assert(!m.setWorkingScreenLimit(30.0f) && Wire.registers[9] == (99u << 3));
+  assert(!m.setWorkingScreenLimit(30.01f) && Wire.registers[9] == (100u << 3));
+  assert(!m.setWorkingScreenLimit(29.99f) && Wire.registers[9] == (99u << 3));
+  Wire.failOnTransmission = Wire.transmissions + 2;
+  assert(std::strcmp(m.setTemporaryScreenLimit(), "i2c_nack") == 0);
+  assert(!m.screenLimitReady() && !m.commitScreenCalibration(29.99f));
+  Wire.failOnTransmission = -1;
+  Wire.mismatch = true;
+  assert(std::strcmp(m.setTemporaryScreenLimit(), "limit_mismatch") == 0);
+  assert(!m.screenLimitReady());
+  Wire.mismatch = false;
+  Wire.fail = true;
+  assert(std::strcmp(m.setTemporaryScreenLimit(), "i2c_nack") == 0);
+  Wire.fail = false;
+  assert(std::strcmp(m.setWorkingScreenLimit(std::numeric_limits<float>::quiet_NaN()), "invalid_limit") == 0);
+  Wire.registers[15] = 0x0581;
+  uint16_t status = 0;
+  assert(!m.readCalibrationStatus(status));
+  assert(status == 0x0581 && m.takeCriticalFlags() == 0x0180);
+  Wire.fail = true; status = 0x1234;
+  m.anode_.valid = m.screen_.valid = m.power_.valid = true;
+  assert(m.readCalibrationStatus(status) && status == 0x1234);
+  assert(!m.ready3221_ && !m.anodeLimitReady() && !m.screenLimitReady());
+  assert(!m.anode_.valid && !m.screen_.valid && !m.power_.valid);
+  Wire.fail = false;
+  Wire.registers[0xff] = 0x3220;
+  Wire.registers[0] = 0x1234;
+  m.poll3221(100, 2, 0.39f, 1, m.screen_);
+  assert(Wire.registers[0] == 0x1234 && !m.ready3221_);
+  Wire.fail = true;
+  assert(m.rollbackScreenCalibration());
+  assert(m.calibrationPending_ && !m.screenLimitReady());
+  Wire.fail = false;
+  Wire.registers[15] = 0x0480;
+  assert(!m.rollbackScreenCalibration());
+  assert(!m.calibrationPending_ && m.screenLimitReady() && m.ready3221_);
+  assert(m.screenIdle_ == 31.4f && m.offsetValid_);
+  assert(Wire.registers[9] == (101u << 3));
+  assert((m.takeCriticalFlags() & 0x0080) != 0);
+  Measurements saved;
+  saved.config_ = m.config_; saved.config_.screenShuntOhms = 0.39f;
+  saved.configured_ = true; saved.ready3221_ = true; saved.anodeLimitReady_ = true;
+  saved.screenOffset_ = 0.4f; saved.anodeOffset_ = 2.0f;
+  saved.screenIdle_ = 31.4f; saved.offsetValid_ = true;
+  assert(!saved.setTemporaryScreenLimit());
+  saved.setCalibration(5.0f, 7.0f, true, 10.0f);
+  Wire.registers[15] = 0x0480;
+  assert(!saved.rollbackScreenCalibration());
+  assert(saved.screenOffset_ == 0.4f && saved.anodeOffset_ == 2.0f && saved.screenIdle_ == 31.4f);
+  assert(Wire.registers[9] == 7872 && (saved.takeCriticalFlags() & 0x0080));
+  Measurements first;
+  first.config_ = m.config_; first.configured_ = true; first.ready3221_ = true; first.anodeLimitReady_ = true;
+  assert(!first.setTemporaryScreenLimit());
+  Wire.registers[15] = 0x0500;
+  Wire.registers[0] = 0x1234;
+  Wire.failOnTransmission = Wire.transmissions + 2;
+  assert(first.rollbackScreenCalibration());
+  assert(first.calibrationTransactionPending() && !first.screenLimitReady() && Wire.registers[0] == 0x1234);
+  Wire.failOnTransmission = -1;
+  assert(!first.rollbackScreenCalibration());
+  assert(!first.calibrationTransactionPending() && !first.screenCalibrationValid());
+  assert(!first.screenLimitReady() && first.anodeLimitReady());
+  assert(Wire.registers[9] == 0x7ff8);
+  assert((first.takeCriticalFlags() & 0x0100) != 0);
+  assert(!first.setTemporaryScreenLimit());
+}

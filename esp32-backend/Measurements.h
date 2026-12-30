@@ -42,8 +42,22 @@ public:
   const char *criticalStatus() const { return criticalStatus_; }
   bool anodeLimitReady() const { return anodeLimitReady_; }
   bool screenLimitReady() const { return screenLimitReady_; }
+  bool screenCalibrationValid() const { return offsetValid_; }
+  bool calibrationTransactionPending() const { return calibrationPending_; }
   uint16_t takeCriticalFlags();
   bool readCriticalFlags();
+
+  // Caller must hold PTT and high-voltage outputs OFF throughout programming.
+  // A failure leaves the screen limit unverified; caller must inhibit TX.
+  const char *setTemporaryScreenLimit();
+  const char *setWorkingScreenLimit(float idleMa);
+  // Only after durable NVS write and readback of this exact idle value.
+  bool commitScreenCalibration(float idleMa);
+  // Caller holds PTT and HV OFF and validates the old NVS record separately.
+  const char *rollbackScreenCalibration();
+  // Returns the full clear-on-read status; CF bits are accumulated internally.
+  const char *readCalibrationStatus(uint16_t &status);
+  const char *readCalibrationScreen(float &rawCurrent);
 
 private:
   MeasurementConfig config_ = {};
@@ -57,6 +71,13 @@ private:
   bool anodeLimitReady_ = false;
   bool screenLimitReady_ = false;
   bool offsetValid_ = false;
+  bool calibrationPending_ = false;
+  bool calibrationLimitVerified_ = false;
+  float pendingScreenIdle_ = 0;
+  float previousAnodeOffset_ = 0;
+  float previousScreenOffset_ = 0;
+  float previousScreenIdle_ = 0;
+  bool previousIdleValid_ = false;
   float anodeOffset_ = 0;
   float screenOffset_ = 0;
   float screenIdle_ = 0;
@@ -70,6 +91,9 @@ private:
   const char *readRegister(int address, uint8_t reg, uint16_t &value);
   const char *writeRegister(int address, uint8_t reg, uint16_t value);
   const char *configureDevice(int address, uint16_t config);
+  void beginCalibrationTransaction();
+  const char *read3221Status(uint16_t &status);
+  const char *setCalibrationScreenLimit(float totalCorrectedMa);
   bool configureCritical();
   void poll226(uint32_t now);
   void poll3221(uint32_t now, int channel, float shunt, int polarity, MeasurementValue &value);

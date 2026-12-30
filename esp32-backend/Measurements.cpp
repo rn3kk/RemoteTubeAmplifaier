@@ -76,6 +76,7 @@ const char *Measurements::configureDevice(int address, uint16_t config) {
 }
 
 void Measurements::setCalibration(float anodeOffset, float screenOffset, bool idleValid, float idle) {
+  if (calibrationPending_) calibrationLimitVerified_ = false;
   anodeOffset_ = anodeOffset;
   screenOffset_ = screenOffset;
   offsetValid_ = idleValid;
@@ -91,9 +92,135 @@ uint16_t Measurements::takeCriticalFlags() {
   return flags;
 }
 
-bool Measurements::readCriticalFlags() {
+const char *Measurements::read3221Status(uint16_t &status) {
   uint16_t flags;
   const char *error = readRegister(config_.ina3221Address, 0x0f, flags);
+  if (error) return error;
+  criticalFlags_ |= flags & 0x0380;
+  status = flags;
+  return nullptr;
+}
+
+void Measurements::beginCalibrationTransaction() {
+  if (calibrationPending_) return;
+  previousAnodeOffset_ = anodeOffset_;
+  previousScreenOffset_ = screenOffset_;
+  previousScreenIdle_ = screenIdle_;
+  previousIdleValid_ = offsetValid_;
+  calibrationPending_ = true;
+}
+
+const char *Measurements::rollbackScreenCalibration() {
+  if (!calibrationPending_) return "no_transaction";
+  calibrationLimitVerified_ = false;
+  anodeLimitReady_ = screenLimitReady_ = false;
+  ready3221_ = false;
+  anode_.valid = screen_.valid = power_.valid = false;
+  anodeOffset_ = previousAnodeOffset_;
+  screenOffset_ = previousScreenOffset_;
+  screenIdle_ = previousScreenIdle_;
+  offsetValid_ = previousIdleValid_;
+  uint16_t identity;
+  const char *error = readRegister(config_.ina3221Address, 0xff, identity);
+  if (error) return error;
+  if (identity != 0x3220) return "wrong_device";
+  uint16_t status;
+  error = read3221Status(status);
+  if (error) return error;
+  error = configureDevice(config_.ina3221Address, 0x7127);
+  if (error) return error;
+  if (!configureCritical()) return criticalStatus_;
+  ready3221_ = true;
+  status3221_ = "connecting";
+  calibrationPending_ = false;
+  return nullptr;
+}
+
+const char *Measurements::readCalibrationStatus(uint16_t &status) {
+  const char *error = read3221Status(status);
+  if (error) {
+    beginCalibrationTransaction();
+    calibrationLimitVerified_ = false;
+    status3221_ = error;
+    criticalStatus_ = "sensor_error";
+    ready3221_ = false;
+    anodeLimitReady_ = screenLimitReady_ = false;
+    anode_.valid = screen_.valid = power_.valid = false;
+  }
+  return error;
+}
+
+const char *Measurements::readCalibrationScreen(float &rawCurrent) {
+  if (!ready3221_ || !anodeLimitReady_) return "sensor_not_ready";
+  uint16_t word;
+  const char *error = readRegister(config_.ina3221Address,
+                                   0x01 + (config_.screenChannel - 1) * 2, word);
+  if (error) return error;
+  const int16_t raw = static_cast<int16_t>(word);
+  if (raw == INT16_MIN || raw == 0x7ff8) return "out_of_range";
+  rawCurrent = (raw / 8) * 0.04f / config_.screenShuntOhms * config_.screenPolarity;
+  return isfinite(rawCurrent) ? nullptr : "out_of_range";
+}
+
+const char *Measurements::setTemporaryScreenLimit() {
+  beginCalibrationTransaction();
+  calibrationLimitVerified_ = false;
+  return setCalibrationScreenLimit(110.0f);
+}
+
+const char *Measurements::setWorkingScreenLimit(float idleMa) {
+  if (!isfinite(idleMa) || idleMa < 0) {
+    beginCalibrationTransaction();
+    calibrationLimitVerified_ = false;
+    screenLimitReady_ = false;
+    return "invalid_limit";
+  }
+  beginCalibrationTransaction();
+  calibrationLimitVerified_ = false;
+  const char *error = setCalibrationScreenLimit(70.0f + idleMa);
+  if (!error) {
+    pendingScreenIdle_ = idleMa;
+    calibrationLimitVerified_ = true;
+  }
+  return error;
+}
+
+bool Measurements::commitScreenCalibration(float idleMa) {
+  if (!calibrationPending_ || !calibrationLimitVerified_ || !ready3221_ ||
+      !anodeLimitReady_ || !isfinite(idleMa) || idleMa != pendingScreenIdle_)
+    return false;
+  screenIdle_ = idleMa;
+  offsetValid_ = true;
+  screenLimitReady_ = true;
+  calibrationLimitVerified_ = false;
+  calibrationPending_ = false;
+  return true;
+}
+
+const char *Measurements::setCalibrationScreenLimit(float totalCorrectedMa) {
+  screenLimitReady_ = false;
+  if (!configured_ || !ready3221_ || !anodeLimitReady_ || config_.screenPolarity != 1)
+    return "sensor_not_ready";
+  const float steps = (totalCorrectedMa - screenOffset_) * config_.screenShuntOhms / 0.04f;
+  if (!isfinite(totalCorrectedMa) || !isfinite(steps) || steps <= 0 || steps >= 4095)
+    return "invalid_limit";
+  // INA3221 compares strictly greater, hence the preceding quantized step.
+  const uint16_t limit = static_cast<uint16_t>(ceilf(steps - 0.0001f) - 1) << 3;
+  const uint8_t reg = 0x07 + (config_.screenChannel - 1) * 2;
+  const char *error = writeRegister(config_.ina3221Address, reg, limit);
+  if (error) return error;
+  uint16_t actual;
+  error = readRegister(config_.ina3221Address, reg, actual);
+  if (error) return error;
+  if (actual != limit) return "limit_mismatch";
+  criticalLimits_[config_.screenChannel - 1] = limit;
+  // Both temporary and candidate limits stay uncommitted until NVS is checked.
+  return nullptr;
+}
+
+bool Measurements::readCriticalFlags() {
+  uint16_t flags;
+  const char *error = read3221Status(flags);
   if (error) {
     status3221_ = error;
     criticalStatus_ = "sensor_error";
@@ -102,7 +229,6 @@ bool Measurements::readCriticalFlags() {
     anode_.valid = screen_.valid = power_.valid = false;
     return false;
   }
-  criticalFlags_ |= flags & 0x0380;
   return true;
 }
 
@@ -137,9 +263,8 @@ bool Measurements::configureCritical() {
   const char *error = writeRegister(config_.ina3221Address, 0x0f, 0x0400);
   if (error) { criticalStatus_ = error; return false; }
   uint16_t flags;
-  error = readRegister(config_.ina3221Address, 0x0f, flags);
+  error = read3221Status(flags);
   if (error) { criticalStatus_ = error; return false; }
-  criticalFlags_ |= flags & 0x0380;
   if (!(flags & 0x0400)) { criticalStatus_ = "latch_mismatch"; return false; }
   for (int i = 0; i < 3; ++i) criticalLimits_[i] = limits[i];
   criticalStatus_ = "configured";
@@ -177,6 +302,7 @@ void Measurements::poll226(uint32_t now) {
 void Measurements::poll3221(uint32_t now, int channel, float shunt, int polarity, MeasurementValue &value) {
   uint16_t word;
   if (!ready3221_) {
+    if (calibrationPending_) return;
     status3221_ = readRegister(config_.ina3221Address, 0xff, word);
     if (status3221_) return;
     if (word != 0x3220) { status3221_ = "wrong_device"; return; }
