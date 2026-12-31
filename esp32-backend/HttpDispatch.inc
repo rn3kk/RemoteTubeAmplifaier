@@ -57,8 +57,8 @@ void runHttp(void *) {
   server.on("/api/measurements/calibration", HTTP_POST, dispatch<handleMeasurementCalibration>);
   server.on("/api/measurements/power-calibration", HTTP_POST, dispatch<handlePowerCalibration>);
   server.on("/api/measurements/screen-calibration", HTTP_POST, dispatch<handleScreenCalibration>);
-  server.on("/api/servo/scan", HTTP_POST, dispatch<handleServoScan>);
-  server.on("/api/servo/id", HTTP_POST, dispatch<handleServoId>);
+  server.on("/api/servo/scan", HTTP_POST, handleServoScan);
+  server.on("/api/servo/id", HTTP_POST, handleServoId);
   server.on("/api/switch/zero", HTTP_POST, dispatch<handleSwitchZero>);
   server.on("/api/switch/home", HTTP_POST, dispatch<handleSwitchHome>);
   server.on("/api/switch/jog", HTTP_POST, dispatch<handleSwitchJog>);

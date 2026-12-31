@@ -90,6 +90,7 @@ void execute() {
   assert(exchange.arg("on") == "1");
   exchange.reply(200, "done");
 }
+void deferReply() { exchange.defer(execute); }
 int main() {
   WebServer http;
   assert(exchange.begin());
@@ -107,6 +108,13 @@ int main() {
   mode = Serve;
   assert(exchange.submit(execute));
   assert(calls == 2 && exchange.status == 200);
+  Handler deferredHandler = deferReply;
+  assert(xQueueSend(&queued, &deferredHandler, 0));
+  exchange.processOne();
+  assert(!ready && calls == 2);
+  exchange.processOne();
+  assert(ready && calls == 3);
+  ready = false;
   assert(exchange.prepare(http));
   assert(!exchange.hasArg("on") && exchange.body.empty());
   assert(exchange.status == 500);

@@ -13,6 +13,7 @@
 #include <LittleFS.h>
 #include <WebServer.h>
 #include "ControlExchange.h"
+struct ServoJob;
 #include "TciClient.h"
 #include "AppLog.h"
 #include "ControlLogic.h"
@@ -59,7 +60,7 @@ const uint8_t SERVO_ACC = 50;       // x100 шагов/с^2, 0 - максима�
 // КПЕ и вариометр: 190° = 180° рабочего хода + 10° запаса на проворот.
 // 4096 шагов на оборот, поэтому 190° = 190*4096/360 = 2162 шага
 
-// Перестройка КПЕ и вариометра по выбору частоты: PTT запрещён, пока приводы не встанут.
+// Движение КПЕ и вариометра само по себе не запрещает PTT.
 // Ручное движение в режиме настройки PTT не снимает - настройка идёт под несущей
 const int SERVO_TOLERANCE = 20;               // шагов: допуск, при котором привод считается вставшим
 const uint32_t SERVO_MOVE_TIMEOUT_MS = 5000;  // сколько ждать окончания перестройки
@@ -325,7 +326,7 @@ const char *switchErrorText = "";
 struct Retune {
   uint8_t id;
   const char *name;  // для лога
-  bool moving;       // едет в положение, PTT запрещён
+  bool moving;       // ожидается подтверждение целевого положения
   bool failed;       // не встал за SERVO_MOVE_TIMEOUT_MS, PTT запрещён до следующей перестройки
   int target;
 };
@@ -532,122 +533,21 @@ void loadTciSettings() {
     appLogPrintf("TCI: invalid saved settings, connection disabled");
 }
 
-// Отправляет пакет приводу. Если нужен ответ - ждёт его и кладёт данные ответа в reply,
-// возвращает их длину или -1, если привод не ответил
-int stsTransfer(uint8_t id, uint8_t inst, const uint8_t *params, uint8_t paramsLen,
-                bool wantReply = false, uint8_t *reply = nullptr, uint8_t replyMax = 0) {
-  uint8_t packet[32];
-  uint8_t n = 0;
-  packet[n++] = 0xFF;
-  packet[n++] = 0xFF;
-  packet[n++] = id;
-  packet[n++] = paramsLen + 2;  // инструкция + параметры + контрольная сумма
-  packet[n++] = inst;
-  for (uint8_t i = 0; i < paramsLen && n < sizeof(packet) - 1; i++)
-    packet[n++] = params[i];
-  uint8_t sum = 0;
-  for (uint8_t i = 2; i < n; i++)
-    sum += packet[i];
-  packet[n++] = ~sum;
+#include "ServoBus.inc"
 
-  while (Serial1.available())
-    Serial1.read();
-  Serial1.write(packet, n);
-  Serial1.flush();
-  if (!wantReply) {
-    // ответ привода (и эхо своей посылки на общей линии) не разбираем
-    delay(2);
-    while (Serial1.available())
-      Serial1.read();
-    return 0;
-  }
-
-  uint8_t buf[64];
-  int got = 0;
-  uint32_t start = millis();
-  while (millis() - start < STS_REPLY_TIMEOUT_MS && got < (int)sizeof(buf)) {
-    if (Serial1.available())
-      buf[got++] = Serial1.read();
-  }
-  // при подключении через резистор на общую линию первым приходит эхо своей посылки
-  int from = got >= n && memcmp(buf, packet, n) == 0 ? n : 0;
-  // ответ: FF FF ID LEN ERR данные... CHK, где LEN = длина данных + 2
-  for (int i = from; i + 5 < got; i++) {
-    if (buf[i] != 0xFF || buf[i + 1] != 0xFF || buf[i + 2] != id)
-      continue;
-    int len = buf[i + 3];
-    if (len < 2 || i + 4 + len > got)
-      continue;
-    uint8_t check = 0;
-    for (int k = i + 2; k < i + 3 + len; k++)
-      check += buf[k];
-    if ((uint8_t)~check != buf[i + 3 + len])
-      continue;
-    int dataLen = min(len - 2, (int)replyMax);
-    if (reply)
-      memcpy(reply, &buf[i + 5], dataLen);
-    return dataLen;
-  }
-  return -1;
-}
-
-void stsWriteByte(uint8_t id, uint8_t reg, uint8_t value) {
-  uint8_t params[2] = {reg, value};
-  stsTransfer(id, STS_INST_WRITE, params, sizeof(params));
-}
-
-bool stsPing(uint8_t id) {
-  return stsTransfer(id, STS_INST_PING, nullptr, 0, true) >= 0;
-}
-
-void stsWriteWord(uint8_t id, uint8_t reg, int value) {
-  uint8_t params[3] = {reg, lowByte(value), highByte(value)};
-  stsTransfer(id, STS_INST_WRITE, params, sizeof(params));
-}
-
-// Два байта из регистра привода (0..65535) или -1, если он не ответил
-int stsReadWord(uint8_t id, uint8_t reg) {
-  uint8_t params[2] = {reg, 2};
-  uint8_t data[2];
-  if (stsTransfer(id, STS_INST_READ, params, sizeof(params), true, data, sizeof(data)) != 2)
-    return -1;
-  return data[0] | (data[1] << 8);
-}
-
-// Текущее положение привода или -1, если он не ответил
-int stsReadPosition(uint8_t id) {
-  return stsReadWord(id, STS_REG_POSITION);
-}
-
-// Значение со знаком в 15-м бите (цель положения)
-int stsDecodeSigned(int raw) {
-  return (raw & 0x8000) ? -(raw & 0x7FFF) : raw;
-}
-
-// Байт из регистра привода или -1, если он не ответил
-int stsReadByte(uint8_t id, uint8_t reg) {
-  uint8_t params[2] = {reg, 1};
-  uint8_t data[1];
-  if (stsTransfer(id, STS_INST_READ, params, sizeof(params), true, data, sizeof(data)) != 1)
-    return -1;
-  return data[0];
-}
-
-// Цель положения; в многооборотном режиме может быть отрицательной, знак передаётся 15-м битом
-void setServoPositionAtSpeed(uint8_t id, int position, uint16_t speed) {
-  int goal = abs(position) | (position < 0 ? 0x8000 : 0);
-  uint8_t params[8] = {
-    STS_REG_ACC,
-    SERVO_ACC,
-    lowByte(goal), highByte(goal),
-    0, 0,  // время не задаём - движение по скорости
-    lowByte(speed), highByte(speed),
-  };
-  stsTransfer(id, STS_INST_WRITE, params, sizeof(params));
-}
+// Coalesce slider updates while a previous transfer is still in flight.
+struct ServoTarget {
+  uint8_t id;
+  bool pending = false;
+  int position = 0;
+};
+ServoTarget capTarget{SERVO_ID_CAP};
+ServoTarget varioTarget{SERVO_ID_VARIO};
 
 void setServoPosition(uint8_t id, int position) {
-  setServoPositionAtSpeed(id, position, SERVO_SPEED);
+  ServoTarget &target = id == SERVO_ID_CAP ? capTarget : varioTarget;
+  target.position = position;
+  target.pending = true;
 }
 
 void moveServos(int cap, int vario) {
@@ -1071,17 +971,25 @@ void retuneServos(int cap, int vario) {
 
 // Подстёжка НЧ: реле переключается с кратким снятием разрешения PTT,
 // чтобы конденсаторы не коммутировались под несущей
+bool lfTarget = false;
+uint32_t lfReleaseUs = 0;
+
 void setLfBoost(bool on) {
   if (on == lfBoost)
     return;
   lfSwitching = true;
   updatePtt();
-  delay(PTT_RELEASE_MS);
-  lfBoost = on;
-  setRelay(RELAY_LF_BOOST_PIN, on);
+  lfTarget = on;
+  lfReleaseUs = micros();
+}
+
+void updateLfBoost() {
+  if (!lfSwitching || micros() - lfReleaseUs < PTT_RELEASE_MS * 1000u) return;
+  lfBoost = lfTarget;
+  setRelay(RELAY_LF_BOOST_PIN, lfBoost);
   lfSwitching = false;
   updatePtt();
-  appLogPrintf("LF boost %s", on ? "on" : "off");
+  appLogPrintf("LF boost %s", lfBoost ? "on" : "off");
 }
 
 bool transceiverTransmitting() {
@@ -1175,10 +1083,9 @@ void cancelRetune() {
   updatePtt();
 }
 
-void checkRetune(Retune &r) {
+void checkRetune(Retune &r, int current) {
   if (!r.moving)
     return;
-  int current = stsReadPosition(r.id);
   if (current >= 0 && abs(current - r.target) <= SERVO_TOLERANCE) {
     r.moving = false;
     appLogPrintf("%s servo: reached %d\n", r.name, current);
@@ -1194,10 +1101,10 @@ void updateRetune() {
     return;
   if (millis() - lastRetuneCheck < SERVO_CHECK_MS)
     return;
-  lastRetuneCheck = millis();
-  checkRetune(capRetune);
-  checkRetune(varioRetune);
-  updatePtt();
+  ServoJob job{ServoOp::Retune};
+  job.readCap = capRetune.moving;
+  job.readVario = varioRetune.moving;
+  if (ServoBus::submit(job)) lastRetuneCheck = millis();
 }
 
 // Сколько секунд осталось до конца охлаждения при выключении; 0 - питание можно снимать
@@ -1286,6 +1193,7 @@ void ampPowerOff() {
   setRelay(RELAY_3000V_TO_TUBE_PIN, false);
   relayAnodePsu = false;
   setRelay(RELAY_220V_TO_ANOD_PIN, false);
+  lfSwitching = false;
   lfBoost = false;
   setRelay(RELAY_LF_BOOST_PIN, false);
   cancelSwitchQueue("выключение усилителя имеет приоритет");
@@ -1374,13 +1282,16 @@ int ampRemainSeconds() {
 void pollServos() {
   if (millis() - lastServoPoll < SERVO_POLL_MS)
     return;
-  lastServoPoll = millis();
+  if (ServoBus::submit({ServoOp::Poll})) lastServoPoll = millis();
+}
+
+void finishServoPoll(const ServoJob &job) {
   int capBefore = servoCapPos;
   int varioBefore = servoVarioPos;
   int switchBefore = servoSwitchPos;
-  servoCapPos = stsReadPosition(SERVO_ID_CAP);
-  servoVarioPos = stsReadPosition(SERVO_ID_VARIO);
-  servoSwitchPos = readSwitchPos();
+  servoCapPos = job.cap;
+  servoVarioPos = job.vario;
+  servoSwitchPos = job.angle;
 
   // Привод снова на связи (например, вернулось питание 12 В): удержание у него выключено,
   // вал мог сдвинуться - ставим его в положение текущей частоты, PTT снят до окончания
@@ -1408,6 +1319,62 @@ void pollServos() {
     requestSwitchHome();
   }
   updatePtt();  // связь с приводами влияет на разрешение PTT
+}
+
+void finishServoJob(const ServoJob &job) {
+  switch (job.op) {
+    case ServoOp::Poll:
+      finishServoPoll(job);
+      break;
+    case ServoOp::Feedback:
+      finishSwitchFeedback(job.moving, job.angle);
+      break;
+    case ServoOp::Prepare:
+      finishSwitchPreparation(job);
+      break;
+    case ServoOp::Retune:
+      // A newer target invalidates reads started before its write.
+      if (job.readCap && !capTarget.pending) checkRetune(capRetune, job.cap);
+      if (job.readVario && !varioTarget.pending) checkRetune(varioRetune, job.vario);
+      updatePtt();
+      break;
+    case ServoOp::Target:
+      if (job.status == ServoStatus::Ok) break;
+      if (job.id == SERVO_ID_SWITCH) {
+        handleSwitchLinkLost();
+      } else {
+        if (job.id == SERVO_ID_CAP ? capTarget.pending : varioTarget.pending) break;
+        Retune &r = job.id == SERVO_ID_CAP ? capRetune : varioRetune;
+        r.failed = true;
+        r.moving = false;
+        updatePtt();
+      }
+      break;
+    default: break;
+  }
+}
+
+void serviceDrives() {
+  updateSwitchSensor();
+  if (!ServoBus::requests) return;
+  ServoJob job{};
+  if (ServoBus::take(job)) finishServoJob(job);
+  if (ServoBus::busy) return;
+  updateSwitch();
+  if (ServoBus::busy) return;
+  pollServos();
+  if (ServoBus::busy) return;
+  static bool preferVario = false;
+  if (capTarget.pending || varioTarget.pending) {
+    ServoTarget &target = varioTarget.pending && (!capTarget.pending || preferVario)
+        ? varioTarget : capTarget;
+    if (ServoBus::submit({ServoOp::Target, target.id, target.position})) {
+      target.pending = false;
+      preferVario = target.id == SERVO_ID_CAP;
+    }
+    return;
+  }
+  updateRetune();
 }
 
 const char *jsonBool(bool value) {
@@ -2081,6 +2048,11 @@ void handleTable() {
   server.send(200, "application/json", json);
 }
 
+void sendTuningState() {
+  if (lfSwitching) command.defer(sendState);
+  else sendState();
+}
+
 void handleSelect() {
   if (ampState == AMP_OFF) {
     sendError(409, "усилитель выключен");
@@ -2130,7 +2102,7 @@ void handleSelect() {
   setSwitch(p->sw);
   setLfBoost(p->lf == 1);
   appLogPrintf("freq %d kHz -> cap %d, vario %d, switch %d, lf %d\n", currentFreqKhz, currentCap, currentVario, currentSwitch, p->lf);
-  sendState();
+  sendTuningState();
 }
 
 void handleMode() {
@@ -2195,7 +2167,7 @@ void handleMove() {
     cancelRetune();
   setLfBoost(boost);
   moveServos(cap, vario);
-  sendState();
+  sendTuningState();
 }
 
 // Запоминает текущие положения сервоприводов и БМЗ для выбранной частоты
@@ -2473,46 +2445,63 @@ void handleServoScan() {
   String json = "{\"servos\":[";
   int found = 0;
   for (int id = 0; id <= STS_MAX_ID; id++) {
-    if (!stsPing(id))
+    ServoJob job{ServoOp::Probe, id};
+    if (!ServoBus::service(job)) {
+      sendHttpError(503, "шина приводов недоступна");
+      return;
+    }
+    if (job.status != ServoStatus::Ok)
       continue;
     if (found++)
       json += ",";
-    json += "{\"id\":" + String(id) + ",\"pos\":" + String(stsReadPosition(id)) + "}";
+    json += "{\"id\":" + String(id) + ",\"pos\":" + String(job.angle) + "}";
   }
   json += "]}";
   appLogPrintf("servo scan: %d found\n", found);
-  command.reply(200, json);
+  server.send(200, "application/json", json);
+}
+
+int parseServoId(const String &text) {
+  if (!text.length() || text.length() > 3) return -1;
+  int value = 0;
+  for (size_t i = 0; i < text.length(); ++i) {
+    if (text[i] < '0' || text[i] > '9') return -1;
+    value = value * 10 + (text[i] - '0');
+  }
+  return value <= STS_MAX_ID ? value : -1;
 }
 
 // Сервис: меняет ID привода (номер хранится в EEPROM привода)
 void handleServoId() {
-  int from = command.arg("from").toInt();
-  int to = command.arg("to").toInt();
-  if (!command.hasArg("from") || !command.hasArg("to") || from < 0 || from > STS_MAX_ID || to < 0 || to > STS_MAX_ID) {
-    sendError(400, "ID должен быть от 0 до 253");
+  const int from = parseServoId(server.arg("from"));
+  const int to = parseServoId(server.arg("to"));
+  if (from < 0 || to < 0) {
+    sendHttpError(400, "ID должен быть от 0 до 253");
     return;
   }
   if (from == to) {
-    sendError(400, "старый и новый ID совпадают");
+    sendHttpError(400, "старый и новый ID совпадают");
     return;
   }
-  if (!stsPing(from)) {
-    sendError(409, ("привод с ID " + String(from) + " не отвечает").c_str());
+  ServoJob job{ServoOp::ChangeId, from, to};
+  if (!ServoBus::service(job)) {
+    sendHttpError(503, "шина приводов недоступна");
     return;
   }
-  if (stsPing(to)) {
-    sendError(409, ("ID " + String(to) + " уже занят другим приводом").c_str());
+  if (job.status == ServoStatus::Missing) {
+    sendHttpError(409, ("привод с ID " + String(from) + " не отвечает").c_str());
     return;
   }
-  stsWriteByte(from, STS_REG_LOCK, 0);
-  stsWriteByte(from, STS_REG_ID, to);
-  stsWriteByte(to, STS_REG_LOCK, 1);
-  if (!stsPing(to)) {
-    sendError(500, ("привод не отвечает на новом ID " + String(to)).c_str());
+  if (job.status == ServoStatus::Occupied) {
+    sendHttpError(409, ("ID " + String(to) + " уже занят другим приводом").c_str());
+    return;
+  }
+  if (job.status != ServoStatus::Ok) {
+    sendHttpError(500, ("привод не отвечает на новом ID " + String(to)).c_str());
     return;
   }
   appLogPrintf("servo ID %d -> %d\n", from, to);
-  command.reply(200, "{\"id\":" + String(to) + "}");
+  server.send(200, "application/json", "{\"id\":" + String(to) + "}");
 }
 
 #if USE_ETHERNET
@@ -2579,7 +2568,6 @@ void setup() {
   // без этого вывод лога в USB-порт подвешивает прошивку, когда монитор порта не открыт
   Serial.setTxTimeoutMs(0);
 #endif
-  Serial1.begin(SERVO_BAUD, SERIAL_8N1, SERVO_RX_PIN, SERVO_TX_PIN);
 
   // уровень выставляем до включения выходов, чтобы реле не дёрнулись при старте
   const int relayPins[] = {RELAY_POWER_PIN, RELAY_SOFTSTART_PIN, RELAY_220V_TO_ANOD_PIN,
@@ -2622,6 +2610,8 @@ void setup() {
   appLogPrintf("boot: API %d, reset reason %d", WWW_API_VERSION, static_cast<int>(esp_reset_reason()));
   buildPoints();
   loadSavedPoints();
+  Serial1.begin(SERVO_BAUD, SERIAL_8N1, SERVO_RX_PIN, SERVO_TX_PIN);
+  if (!ServoBus::begin()) appLogPrintf("servo task unavailable");
   initializeSwitchControl();
   loadTciSettings();
   controlMode = prefs.getBool("auto", false) ? ControlMode::Automatic : ControlMode::Manual;
@@ -2646,10 +2636,9 @@ void loop() {
   updateScreenCalibration();
   updateCriticalProtection();
   freezeProtectionPeaks();
-  updateAutomaticControl();
+  updateLfBoost();
+  if (!lfSwitching) updateAutomaticControl();
   updateAmp();
-  pollServos();
-  updateSwitch();
-  updateRetune();
-  command.processOne();
+  serviceDrives();
+  if (!lfSwitching) command.processOne();
 }

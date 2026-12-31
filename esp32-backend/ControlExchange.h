@@ -70,15 +70,29 @@ public:
     return xSemaphoreTake(done, portMAX_DELAY) == pdTRUE;
   }
 
+  // Controller only. A tuning command can postpone its snapshot until
+  // the relay dwell time has elapsed, retaining ownership of this exchange.
+  void defer(Handler handler) {
+    continuation = handler;
+  }
+
   void processOne() {
+    if (continuation) {
+      Handler resume = continuation;
+      continuation = nullptr;
+      resume();
+      xSemaphoreGive(done);
+      return;
+    }
     Handler handler;
     if (pending && done && xQueueReceive(pending, &handler, 0) == pdTRUE) {
       handler();
-      xSemaphoreGive(done);
+      if (!continuation) xSemaphoreGive(done);
     }
   }
 
 private:
+  Handler continuation = nullptr;
   QueueHandle_t pending = nullptr;
   SemaphoreHandle_t done = nullptr;
   struct Argument {
@@ -86,7 +100,7 @@ private:
     bool present = false;
     String value = {};
   };
-  Argument arguments[26] = {
+  Argument arguments[24] = {
     {"action"},
     {"anode"},
     {"cap"},
@@ -95,7 +109,6 @@ private:
     {"enabled"},
     {"force"},
     {"freq"},
-    {"from"},
     {"grid"},
     {"host"},
     {"idle"},
@@ -110,7 +123,6 @@ private:
     {"referenceW"},
     {"screen"},
     {"sw"},
-    {"to"},
     {"tuning"},
     {"vario"}
   };

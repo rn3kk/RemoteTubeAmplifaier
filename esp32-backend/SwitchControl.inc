@@ -12,31 +12,8 @@ bool switchAngleNearHome(int angle) {
   return angle >= 0 && abs(shortestDelta(angle, 0)) <= SWITCH_TOLERANCE;
 }
 
-int readSwitchPos() {
-  const int raw = stsReadPosition(SERVO_ID_SWITCH);
-  return raw < 0 ? -1 : wrapSteps(raw);
-}
-
-bool ensureSwitchMultiTurn() {
-  const int mode = stsReadByte(SERVO_ID_SWITCH, STS_REG_MODE);
-  const int minAngle = stsReadWord(SERVO_ID_SWITCH, STS_REG_MIN_ANGLE);
-  const int maxAngle = stsReadWord(SERVO_ID_SWITCH, STS_REG_MAX_ANGLE);
-  if (mode < 0 || minAngle < 0 || maxAngle < 0)
-    return false;
-  if (mode == STS_MODE_POSITION && minAngle == 0 && maxAngle == 0)
-    return true;
-
-  stsWriteByte(SERVO_ID_SWITCH, STS_REG_LOCK, 1);
-  stsWriteByte(SERVO_ID_SWITCH, STS_REG_MODE, STS_MODE_POSITION);
-  stsWriteWord(SERVO_ID_SWITCH, STS_REG_MIN_ANGLE, 0);
-  stsWriteWord(SERVO_ID_SWITCH, STS_REG_MAX_ANGLE, 0);
-  return stsReadByte(SERVO_ID_SWITCH, STS_REG_MODE) == STS_MODE_POSITION &&
-         stsReadWord(SERVO_ID_SWITCH, STS_REG_MIN_ANGLE) == 0 &&
-         stsReadWord(SERVO_ID_SWITCH, STS_REG_MAX_ANGLE) == 0;
-}
-
 bool switchBusy() {
-  return switchOperation != SWITCH_OP_IDLE || switchQueueCount > 0 || switchHomePending ||
+  return switchMoving || switchOperation != SWITCH_OP_IDLE || switchQueueCount > 0 || switchHomePending ||
          switchShutdownReturnPending;
 }
 
@@ -133,30 +110,6 @@ void failSwitchOperation(const char *reason, bool homeFailure) {
   updatePtt();
 }
 
-bool resetSwitchCounterAtCurrentAngle() {
-  if (!ensureSwitchMultiTurn() || stsReadByte(SERVO_ID_SWITCH, STS_REG_MOVING) != 0)
-    return false;
-  int angle = readSwitchPos();
-  if (angle < 0)
-    return false;
-
-  stsWriteByte(SERVO_ID_SWITCH, STS_REG_LOCK, 1);
-  stsWriteByte(SERVO_ID_SWITCH, STS_REG_MODE, STS_MODE_STEP);
-  stsWriteByte(SERVO_ID_SWITCH, STS_REG_MODE, STS_MODE_POSITION);
-  delay(5);
-  if (stsReadByte(SERVO_ID_SWITCH, STS_REG_MOVING) != 0)
-    return false;
-  angle = readSwitchPos();
-  if (angle < 0)
-    return false;
-
-  switchGoal = angle;
-  switchStepCount = angle;
-  switchLastPosition = angle;
-  servoSwitchPos = angle;
-  return true;
-}
-
 void handleSwitchLinkLost();
 
 void beginSwitchMotion(int delta, SwitchOperation operation, int targetPosition) {
@@ -166,7 +119,10 @@ void beginSwitchMotion(int delta, SwitchOperation operation, int targetPosition)
   switchStableCount = 0;
   switchOperationStart = millis();
   switchMoving = true;
-  setServoPositionAtSpeed(SERVO_ID_SWITCH, switchGoal, SWITCH_SERVO_SPEED);
+  if (!ServoBus::submit({ServoOp::Target, SERVO_ID_SWITCH, switchGoal})) {
+    failSwitchOperation("не удалось отправить задание БМЗ", switchHomeSearching);
+    return;
+  }
   appLogPrintf("switch: step goal=%d angle=%d delta=%d speed=max", switchGoal,
                wrapSteps(switchGoal), delta);
 }
@@ -210,6 +166,17 @@ void completeSwitchHome() {
   updatePtt();
 }
 
+void prepareSwitch(SwitchCommandType type, int position = 0) {
+  ServoJob job{ServoOp::Prepare};
+  job.preparation = type;
+  job.target = position;
+  switchMoving = true;
+  if (type == SWITCH_CMD_HOME) switchHomePending = false;
+  updatePtt();
+  if (!ServoBus::submit(job))
+    failSwitchOperation("не удалось запустить подготовку БМЗ", type == SWITCH_CMD_HOME);
+}
+
 void startSwitchHome() {
   if (millis() - lastSwitchCheck < SWITCH_CHECK_MS)
     return;
@@ -218,23 +185,10 @@ void startSwitchHome() {
     switchHomePending = true;
     return;
   }
-  int angle = readSwitchPos();
-  const int moving = stsReadByte(SERVO_ID_SWITCH, STS_REG_MOVING);
-  if (angle < 0 || moving < 0) {
-    handleSwitchLinkLost();
-    return;
-  }
-  if (moving != 0) {
-    switchHomePending = true;
-    return;
-  }
-  if (!resetSwitchCounterAtCurrentAngle()) {
-    failSwitchOperation("не удалось подготовить серво к поиску геркона", true);
-    return;
-  }
-  angle = switchLastPosition;
+  prepareSwitch(SWITCH_CMD_HOME);
+}
 
-  switchHomePending = false;
+void beginPreparedHome(int angle) {
   switchHomeKnown = false;
   currentSwitch = 0;
   switchHomeSearching = true;
@@ -328,10 +282,10 @@ void startSwitchPositionMove(int position) {
   }
   if (position == currentSwitch)
     return;
-  if (!resetSwitchCounterAtCurrentAngle()) {
-    failSwitchOperation("не удалось подготовить серво к позиционному шагу", false);
-    return;
-  }
+  prepareSwitch(SWITCH_CMD_POSITION, position);
+}
+
+void beginPreparedPosition(int position) {
   const int delta = shortestDelta5(currentSwitch, position);
   switchMoveRemainingSegments = abs(delta);
   switchMoveDirection = (delta > 0 ? 1 : -1) * SWITCH_DIRECTION;
@@ -346,10 +300,10 @@ bool setSwitch(int position) {
 }
 
 void startSwitchZero() {
-  if (!resetSwitchCounterAtCurrentAngle()) {
-    failSwitchOperation("не удалось подготовить серво к движению к 0°", false);
-    return;
-  }
+  prepareSwitch(SWITCH_CMD_ZERO);
+}
+
+void beginPreparedZero() {
   switchHomeKnown = false;
   currentSwitch = 0;
   switchHomeFailed = false;
@@ -392,6 +346,9 @@ void startQueuedSwitchCommand(const SwitchCommand &command) {
 
 void startPendingSwitchWork() {
   if (switchOperation != SWITCH_OP_IDLE || servoSwitchPos < 0)
+    return;
+  // The old UART waits are no longer an implicit pause before motion.
+  if (millis() - pttOffSince < PTT_RELEASE_MS)
     return;
   if (switchHomePending) {
     if (controlMode == ControlMode::Automatic && transceiverTransmitting())
@@ -448,18 +405,54 @@ void handleSwitchLinkLost() {
   updatePtt();
 }
 
-void updateSwitch() {
-  updateSwitchSensor();
-  if (switchOperation == SWITCH_OP_HOME_CHECK) {
-    if (millis() - lastSwitchCheck < SWITCH_CHECK_MS)
-      return;
-    lastSwitchCheck = millis();
-    const int moving = stsReadByte(SERVO_ID_SWITCH, STS_REG_MOVING);
-    const int angle = readSwitchPos();
-    if (moving < 0 || angle < 0) {
-      handleSwitchLinkLost();
+void finishSwitchPreparation(const ServoJob &job) {
+  switchMoving = false;
+  if (job.status == ServoStatus::Missing) {
+    handleSwitchLinkLost();
+    return;
+  }
+  if (job.status == ServoStatus::Moving) {
+    if (!switchShutdownReturnPending) switchHomePending = true;
+    return;
+  }
+  if (job.status != ServoStatus::Ok || job.angle < 0) {
+    failSwitchOperation("не удалось подготовить привод БМЗ", job.preparation == SWITCH_CMD_HOME);
+    return;
+  }
+  switchGoal = job.angle;
+  switchStepCount = job.angle;
+  switchLastPosition = job.angle;
+  servoSwitchPos = job.angle;
+  if (switchShutdownReturnPending) return;
+  if (job.preparation == SWITCH_CMD_HOME) {
+    if (controlMode == ControlMode::Automatic && transceiverTransmitting()) {
+      switchHomePending = true;
       return;
     }
+    beginPreparedHome(job.angle);
+  } else if (job.preparation == SWITCH_CMD_ZERO) {
+    beginPreparedZero();
+  } else {
+    beginPreparedPosition(job.target);
+  }
+}
+
+void updateSwitch() {
+  if (switchOperation == SWITCH_OP_IDLE) {
+    startPendingSwitchWork();
+    return;
+  }
+  const uint32_t now = millis();
+  if (now - lastSwitchCheck >= SWITCH_CHECK_MS && ServoBus::submit({ServoOp::Feedback}))
+    lastSwitchCheck = now;
+}
+
+void finishSwitchFeedback(int moving, int angle) {
+  if (moving < 0 || angle < 0) {
+    handleSwitchLinkLost();
+    return;
+  }
+  if (switchOperation == SWITCH_OP_HOME_CHECK) {
     if (moving != 0) {
       switchHomeCheckSince = millis();
       return;
@@ -488,21 +481,7 @@ void updateSwitch() {
     return;
   }
 
-  if (switchOperation == SWITCH_OP_IDLE) {
-    startPendingSwitchWork();
-    return;
-  }
   const uint32_t now = millis();
-  if (now - lastSwitchCheck < SWITCH_CHECK_MS)
-    return;
-  lastSwitchCheck = now;
-
-  const int moving = stsReadByte(SERVO_ID_SWITCH, STS_REG_MOVING);
-  const int angle = readSwitchPos();
-  if (moving < 0 || angle < 0) {
-    handleSwitchLinkLost();
-    return;
-  }
   servoSwitchPos = angle;
   if (switchLastPosition < 0) {
     switchLastPosition = angle;
