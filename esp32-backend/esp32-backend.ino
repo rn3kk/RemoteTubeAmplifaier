@@ -1006,6 +1006,12 @@ const char *pttBlockReason() {
     return "неисправен контроль запроса PTT";
   if (!powerHistoryStorageOk)
     return "ошибка хранения состояния питания";
+  if (!relayHv)
+    return "анодное напряжение отключено";
+  if (!measurementCalibration.idleValid)
+    return "не откалиброван ток покоя второй сетки";
+  if (!measurements.anodeLimitReady() || !measurements.screenLimitReady())
+    return "не подтверждены пороги защиты INA3221";
   const char *automatic = automaticBlockReason();
   if (automatic)
     return automatic;
@@ -2426,6 +2432,10 @@ void handlePower() {
 void handleProtectionReset() {
   if (!protectionInterruptsReady || xPortGetCoreID() != protectionInterruptCore) {
     sendError(409, "прерывания защиты не работают");
+    return;
+  }
+  if (!protectionLatched) {
+    sendError(409, "защита не срабатывала");
     return;
   }
   portENTER_CRITICAL(&protectionMux);

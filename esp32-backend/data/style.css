@@ -311,6 +311,9 @@ input[type=range], label.mode input { accent-color: var(--ui-accent); }
 .help-panel a { display: inline-block; }
 .help-panel summary { font-weight: 600; }
 .help-table { width: 100%; max-width: 85ch; border-collapse: collapse; }
+.shunt-scroll { overflow-x: auto; }
+.shunt-scroll .help-table { min-width: 620px; }
+.shunt-scroll td { white-space: nowrap; }
 .help-table th, .help-table td { padding: 8px; border-bottom: 1px solid var(--ui-line); text-align: left; vertical-align: top; }
 .help-table td:first-child { white-space: nowrap; color: var(--ui-accent); }
 #page-tab-work { scroll-margin-top: 180px; }

@@ -121,12 +121,15 @@ bool capFailed=false, varioFailed=false, lfSwitching=false;
 int currentSwitch=1;
 bool switchHomeFailed=false, switchHomeSearching=false, switchHomeChecking=false;
 bool switchMoving=false, switchHomeKnown=true, switchFailed=false;
+struct { bool idleValid=true; } measurementCalibration;
 struct MockMeasurements {
+  bool anodeReady=true, screenReady=true;
+  bool screenLimitReady() const { return screenReady; }
   uint16_t flags=0;
   uint16_t takeCriticalFlags() { uint16_t result=flags; flags=0; return result; }
   bool configured() const { return true; }
   bool readCriticalFlags() { return true; }
-  bool anodeLimitReady() const { return true; }
+  bool anodeLimitReady() const { return anodeReady; }
   bool calibrationTransactionPending() const { return false; }
 } measurements;
 bool setRelay(int pin,bool on) {
@@ -155,6 +158,7 @@ static void resetHarness() {
   ampState=AMP_READY; ampStateSince=0; relayPower=true; relaySoftstart=true; lfBoost=true;
   capRetune.moving=false; capRetune.failed=false; varioRetune.moving=false; varioRetune.failed=false;
   servoCalls.clear(); switchQueueCount=0; switchHomePending=false; switchShutdownReturnPending=false;
+  measurementCalibration.idleValid=true; measurements=MockMeasurements{};
   measurements.flags=0; pttOffSince=0;
   pttMonitorReady=true; powerHistoryStorageOk=true; powerHistoryValid=true;
   screenCalibrationStorageFault=false; screenCalibrationTx=false;
@@ -191,6 +195,20 @@ static void testProtectionDoesNotRejectOrCancelQueue() {
   assert(enqueueSwitchCommand(SWITCH_CMD_NEXT,0));
   assert(switchQueueCount==2);
   assert(switchQueue[1].type==SWITCH_CMD_NEXT);
+}
+static void testNormalTxRequires(bool &permit) {
+  resetHarness();
+  setPin(PTT_MONITOR_PIN,LOW);
+  permit=false;
+  assert(pttBlockReason()!=nullptr);
+  updatePtt();
+  assert(!relayPttAvailable && !pttCommandActive);
+  permit=true;
+  updatePtt();
+  assert(relayPttAvailable && pttCommandActive);
+  permit=false;
+  updatePtt();
+  assert(!relayPttAvailable && !pttCommandActive);
 }
 static void testPttRequiresRequestAndMonitorReady() {
   resetHarness();
@@ -266,6 +284,10 @@ int main() {
   testCalibrationStorageFaultBlocksOrdinaryPtt();
   testProtectionDoesNotRejectOrCancelQueue();
   testProtectionAndShutdownSequence();
+  testNormalTxRequires(measurementCalibration.idleValid);
+  testNormalTxRequires(measurements.anodeReady);
+  testNormalTxRequires(measurements.screenReady);
+  testNormalTxRequires(relayHv);
   testPttRequiresRequestAndMonitorReady();
   testPttPersistsCoolingMarkerBeforeEnable();
   testPttStorageWriteFailureAndRebootCooling();

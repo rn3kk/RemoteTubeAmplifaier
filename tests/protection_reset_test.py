@@ -56,6 +56,12 @@ void reset(){protectionInterruptsReady=true;protectionLatched=true;criticalUnkno
  measurements.a={100,true,1000};measurements.s={10,true,1000};measurements.ar=measurements.sr=true;measurementCalibration={0,0,0,1};}
 void reject(){handleProtectionReset();assert(errors==1&&protectionLatched&&on==0);}
 int main(){
+ reset();protectionLatched=false;protectionIsrReasons=0;criticalCauses=0;
+ handleProtectionReset();
+ assert(errors==1&&lastStatus==409&&on==0&&!relayHv&&!relayPttAvailable);
+ reset();protectionLatched=false;protectionIsrReasons=0;criticalCauses=0;relayHv=true;
+ handleProtectionReset();
+ assert(errors==1&&lastStatus==409&&on==0&&relayHv&&!relayPttAvailable);
  reset();measurements.a.sampledAt=500;measurements.s.sampledAt=500;handleProtectionReset();assert(!protectionLatched&&relayHv);
  reset();measurements.a.sampledAt=499;reject();
  reset();measurements.s.sampledAt=499;reject();
@@ -64,6 +70,8 @@ int main(){
  reset();measurementCalibration.idleValid=0;measurements.s.valid=false;measurements.sr=false;handleProtectionReset();assert(!protectionLatched);
  reset();measurements.a.value=900;measurements.s.value=69.999f;handleProtectionReset();assert(!protectionLatched);
  reset();measurements.a.value=900.01f;reject();
+ reset();measurements.s.value=70;reject();
+ reset();measurementCalibration.screenIdle=30;measurements.s.value=100;reject();
  reset();measurements.s.value=80;reject();
  reset();level16=LOW;reject();reset();level43=LOW;reject();reset();protectionInput.active=true;reject();
  reset();pendingProtectionIsrReasons=1;reject();reset();core=1;reject();
