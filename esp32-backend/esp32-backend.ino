@@ -7,6 +7,7 @@
 #include <WiFi.h>
 #endif
 #include <Preferences.h>
+#include <type_traits>
 #include <math.h>
 #include <stdlib.h>
 #include <SPI.h>
@@ -91,7 +92,6 @@ const MeasurementConfig measurementConfig = {
   0.05f, 0.39f, 20.0f, 470.0f, // Ом: предварительные номиналы
   1, 1, 1, 1        // полярность: требуется проверить на стенде
 };
-Measurements measurements;
 const int INA_CRITICAL_PIN = 16;
 struct MeasurementCalibration {
   float anodeOffset;
@@ -260,7 +260,6 @@ bool lfSwitching = false;        // переключение подстёжки,
 bool protectionLatched = false;  // защита сработала, PTT запрещён до сброса с веб-страницы
 uint16_t criticalCauses = 0;
 bool criticalUnknown = false;
-ProtectionPeaks protectionPeaks;
 volatile uint64_t firstTripUs = 0;
 volatile uint8_t protectionIsrReasons = 0;
 volatile uint8_t pendingProtectionIsrReasons = 0;
@@ -614,6 +613,8 @@ void IRAM_ATTR releasePttCommand() {
   }
 }
 
+#include "ProtectionTask.inc"
+
 bool IRAM_ATTR screenCalibrationTimerISR(gptimer_handle_t, const gptimer_alarm_event_data_t *, void *) {
   portENTER_CRITICAL_ISR(&protectionMux);
   screenCalibrationTimerHeartbeatUs = static_cast<uint64_t>(esp_timer_get_time());
@@ -654,6 +655,7 @@ void IRAM_ATTR criticalProtectionISR(void *) {
   pendingProtectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
   ++protectionGeneration;
   portEXIT_CRITICAL_ISR(&protectionMux);
+  ProtectionTask::wakeFromISR();
 }
 
 void IRAM_ATTR pttMonitorISR(void *) {
@@ -770,7 +772,7 @@ static_assert(RELAY_ACTIVE_LEVEL == LOW && RELAY_PTT_AVAILABLE_PIN == 15 &&
 bool setRelay(int pin, bool on) {
   if (pin == RELAY_PTT_AVAILABLE_PIN) {
     portENTER_CRITICAL(&protectionMux);
-    const bool protectionActive = !protectionInterruptsReady || protectionLatched || protectionIsrReasons != 0 ||
+    const bool protectionActive = !ProtectionTask::permitsLocked(false) || !protectionInterruptsReady || protectionLatched || protectionIsrReasons != 0 ||
       (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
       (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0;
     const bool requestActive = pttMonitorReady &&
@@ -800,7 +802,7 @@ bool setRelay(int pin, bool on) {
   }
   if (on && pin == RELAY_3000V_TO_TUBE_PIN) {
     portENTER_CRITICAL(&protectionMux);
-    const bool protectionActive = !powerHistoryStorageOk || !protectionInterruptsReady || protectionLatched || protectionIsrReasons != 0 ||
+    const bool protectionActive = !ProtectionTask::permitsLocked(true) || !powerHistoryStorageOk || !protectionInterruptsReady || protectionLatched || protectionIsrReasons != 0 ||
       (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
       (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0;
     if (protectionActive) GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
@@ -836,6 +838,8 @@ const char *automaticBlockReason() {
 
 // Почему PTT сейчас запрещён; nullptr - разрешён
 const char *pttBlockReason() {
+  if (ProtectionTask::failed)
+    return "нет связи с задачей защиты";
   if (screenCalibrationStorageFault || measurements.calibrationTransactionPending())
     return "не подтверждены настройки защиты сетки";
   if (screenCalibrationTx)
@@ -860,6 +864,8 @@ const char *pttBlockReason() {
     return "не откалиброван ток покоя второй сетки";
   if (!measurements.anodeLimitReady() || !measurements.screenLimitReady())
     return "не подтверждены пороги защиты INA3221";
+  if (!ProtectionTask::txReady())
+    return "нет свежих измерений анода и второй сетки";
   const char *automatic = automaticBlockReason();
   if (automatic)
     return automatic;
@@ -928,11 +934,10 @@ void updatePtt() {
 void updateCriticalProtection() {
   portENTER_CRITICAL(&protectionMux);
   const uint8_t isrReasons = protectionIsrReasons;
-  const uint8_t newIsrReasons = pendingProtectionIsrReasons;
   pendingProtectionIsrReasons = 0;
   portEXIT_CRITICAL(&protectionMux);
   const bool active = digitalRead(INA_CRITICAL_PIN) == LOW || isrReasons != 0;
-  uint16_t causes = measurements.takeCriticalFlags();
+  uint16_t causes = ProtectionTask::current.causes;
   if (!active && causes == 0) return;
   protectionLatched = true;
   updatePtt();
@@ -940,11 +945,7 @@ void updateCriticalProtection() {
   setRelay(RELAY_3000V_TO_TUBE_PIN, false);
   if (isrReasons & PROTECTION_CAUSE_CRITICAL_GPIO)
     causes |= PROTECTION_CAUSE_GPIO16;
-  if (newIsrReasons & PROTECTION_CAUSE_CRITICAL_GPIO) {
-    if (!measurements.configured() || !measurements.readCriticalFlags())
-      criticalUnknown = true;
-    causes |= measurements.takeCriticalFlags();
-  }
+  if (ProtectionTask::current.unknown) criticalUnknown = true;
   criticalCauses |= causes;
   if (active && causes == 0) criticalUnknown = true;
 }
@@ -1431,8 +1432,6 @@ void loadMeasurementCalibration() {
       (storedLength == 0 || storedValid))
     screenCalibrationRetryAvailable = true;
   if (screenCalibrationStorageFault) measurementCalibration.idleValid = 0;
-  measurements.setCalibration(measurementCalibration.anodeOffset, measurementCalibration.screenOffset,
-                              measurementCalibration.idleValid, measurementCalibration.screenIdle);
 }
 
 bool readCalibrationArgument(const char *name, float &value) {
@@ -1480,7 +1479,11 @@ void handleMeasurementCalibration() {
     return;
   }
   measurementCalibration = next;
-  measurements.setCalibration(next.anodeOffset, next.screenOffset, next.idleValid, next.screenIdle);
+  if (!ProtectionTask::setCalibration(next)) {
+    screenCalibrationStorageFault = true;
+    sendError(503, "Нет подтверждения задачи защиты");
+    return;
+  }
   sendState();
 }
 
@@ -1521,10 +1524,10 @@ void finishScreenCalibration() {
     next.screenIdle = idle;
     next.idleValid = 1;
     if (validMeasurementCalibration(next) && !protectionLatched && protectionIsrReasons == 0 &&
-        screenCalibrationProtectionClear(generation) && measurements.setWorkingScreenLimit(idle) == nullptr &&
+        screenCalibrationProtectionClear(generation) && ProtectionTask::setWorkingScreenLimit(idle) == nullptr &&
         screenCalibrationProtectionClear(generation) &&
         checkedPreferencesSave(prefs, "measurecal", next) == CheckedSaveResult::Ok) {
-      saved = measurements.commitScreenCalibration(idle);
+      saved = ProtectionTask::commitScreenCalibration(idle);
       if (saved) measurementCalibration = next;
       else {
         screenCalibrationStorageFault = true;
@@ -1541,7 +1544,7 @@ void finishScreenCalibration() {
     screenCalibrationStorageFault = true;
   if (!saved && measurements.calibrationTransactionPending() &&
       (!screenCalibrationStorageFault || screenCalibrationRetryAvailable)) {
-    if (measurements.rollbackScreenCalibration() != nullptr) {
+    if (ProtectionTask::rollbackScreenCalibration() != nullptr) {
       screenCalibrationStorageFault = true;
       screenCalibrationRetryAvailable = false;
     }
@@ -1571,7 +1574,7 @@ void updateScreenCalibration() {
   if (screenCalibration.state() == ScreenCalibration::State::Settling ||
       screenCalibration.state() == ScreenCalibration::State::Sampling) {
     uint16_t status = 0;
-    if (measurements.readCalibrationStatus(status) != nullptr) {
+    if (ProtectionTask::readCalibrationStatus(status) != nullptr) {
       screenCalibration.sensorError();
     } else {
       updateCriticalProtection();
@@ -1579,7 +1582,7 @@ void updateScreenCalibration() {
       screenCalibration.statusCleared();
       if ((status & 1u) != 0 && screenCalibration.conversionReady(millis())) {
         float raw = 0;
-        if (measurements.readCalibrationScreen(raw) != nullptr)
+        if (ProtectionTask::readCalibrationScreen(raw) != nullptr)
           screenCalibration.sensorError();
         else
           screenCalibration.sample(millis(), raw);
@@ -1606,9 +1609,9 @@ void recoverScreenCalibration() {
     return;
   }
   const uint32_t generation = protectionGeneration;
-  if (measurements.setWorkingScreenLimit(stored.screenIdle) != nullptr ||
+  if (ProtectionTask::setWorkingScreenLimit(stored.screenIdle) != nullptr ||
       !screenCalibrationProtectionClear(generation) ||
-      !measurements.commitScreenCalibration(stored.screenIdle) || !setScreenCalibrationPending(false)) {
+      !ProtectionTask::commitScreenCalibration(stored.screenIdle) || !setScreenCalibrationPending(false)) {
     screenCalibrationStorageFault = true;
     sendError(500, "Не удалось проверить восстановление");
     return;
@@ -1660,7 +1663,7 @@ void handleScreenCalibration() {
     return;
   }
   relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, false);
-  if (measurements.setTemporaryScreenLimit() != nullptr) {
+  if (ProtectionTask::setTemporaryScreenLimit() != nullptr) {
     screenCalibrationStorageFault = true;
     sendError(500, "Не удалось проверить защитный порог");
     return;
@@ -1669,7 +1672,7 @@ void handleScreenCalibration() {
       protectionLatched || protectionIsrReasons != 0 ||
       screenCalibrationGeneration != protectionGeneration || ampState != AMP_READY ||
       digitalRead(PTT_MONITOR_PIN) == LOW) {
-    if (measurements.rollbackScreenCalibration() != nullptr ||
+    if (ProtectionTask::rollbackScreenCalibration() != nullptr ||
         (!screenCalibrationRetryAvailable && !setScreenCalibrationPending(false)))
       screenCalibrationStorageFault = true;
     if ((!screenCalibrationStorageFault || screenCalibrationRetryAvailable) && ampState == AMP_READY)
@@ -1679,7 +1682,7 @@ void handleScreenCalibration() {
   }
   relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, true);
   if (!relayHv) {
-    if (measurements.rollbackScreenCalibration() != nullptr ||
+    if (ProtectionTask::rollbackScreenCalibration() != nullptr ||
         (!screenCalibrationRetryAvailable && !setScreenCalibrationPending(false)))
       screenCalibrationStorageFault = true;
     sendError(409, "Анодное напряжение заблокировано");
@@ -1696,7 +1699,7 @@ void handleScreenCalibration() {
   if (!relayPttAvailable || !screenCalibration.start(conditions, millis(), measurementCalibration.screenOffset)) {
     releaseScreenCalibrationPtt();
     relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, false);
-    if (measurements.rollbackScreenCalibration() != nullptr ||
+    if (ProtectionTask::rollbackScreenCalibration() != nullptr ||
         (!screenCalibrationRetryAvailable && !setScreenCalibrationPending(false)))
       screenCalibrationStorageFault = true;
     if ((!screenCalibrationStorageFault || screenCalibrationRetryAvailable) && ampState == AMP_READY)
@@ -1739,7 +1742,12 @@ void handlePowerCalibration() {
   }
   if (checkedPreferencesSave(prefs, "power_scale", next) != CheckedSaveResult::Ok) {
     powerScale = NAN;
+    ProtectionTask::setScale(powerScale);
     sendError(500, "Не удалось проверить сохранение коэффициента мощности");
+    return;
+  }
+  if (!ProtectionTask::setScale(next)) {
+    sendError(503, "Нет подтверждения задачи защиты");
     return;
   }
   powerScale = next;
@@ -1760,38 +1768,8 @@ String powerWattsNumber(const MeasurementValue &value, uint32_t now) {
   return powerNumber(watts);
 }
 
-void freezeProtectionPeaks() {
-  if (!protectionLatched || protectionPeaks.frozen()) return;
-  portENTER_CRITICAL(&protectionMux);
-  const uint64_t tripUs = firstTripUs;
-  portEXIT_CRITICAL(&protectionMux);
-  // A polled alarm without an interrupt uses the time it was detected.
-  protectionPeaks.freeze(tripUs ? tripUs : esp_timer_get_time(), powerScale);
-}
-
-void pollProtectionMeters() {
-  const uint32_t now = millis();
-  if (!measurements.update(now) || protectionPeaks.frozen()) return;
-  // Stamp completion, not the start of a potentially blocking I2C transfer.
-  const uint64_t atUs = esp_timer_get_time();
-  const MeasurementValue a = measurements.anode();
-  const MeasurementValue s = measurements.screenRaw();
-  const MeasurementValue g = measurements.grid();
-  const MeasurementValue p = measurements.powerMicroamps();
-  if (a.valid && a.sampledAt == now)
-    protectionPeaks.record(atUs, ProtectionPeaks::Anode, a.value + measurementCalibration.anodeOffset);
-  if (s.valid && s.sampledAt == now && measurementCalibration.idleValid)
-    protectionPeaks.record(atUs, ProtectionPeaks::Screen,
-                           s.value + measurementCalibration.screenOffset - measurementCalibration.screenIdle);
-  if (g.valid && g.sampledAt == now)
-    protectionPeaks.record(atUs, ProtectionPeaks::Grid, g.value + measurementCalibration.gridOffset);
-  if (p.valid && p.sampledAt == now)
-    protectionPeaks.record(atUs, ProtectionPeaks::Power, p.value + measurementCalibration.powerOffset);
-}
-
 String protectionPeaksJson() {
   if (!protectionLatched) return "null";
-  freezeProtectionPeaks();
   return String("{\"windowMs\":") + String(ProtectionPeaks::windowMs) +
       ",\"anodeMa\":" + powerNumber(protectionPeaks.value(ProtectionPeaks::Anode)) +
       ",\"screenMa\":" + powerNumber(protectionPeaks.value(ProtectionPeaks::Screen)) +
@@ -2298,6 +2276,10 @@ void handlePower() {
 }
 
 void handleProtectionReset() {
+  if (ProtectionTask::failed) {
+    sendError(503, "Нет связи с задачей защиты. Сброс заблокирован до перезапуска контроллера");
+    return;
+  }
   if (!protectionInterruptsReady || xPortGetCoreID() != protectionInterruptCore) {
     sendError(409, "прерывания защиты не работают");
     return;
@@ -2308,7 +2290,7 @@ void handleProtectionReset() {
   }
   portENTER_CRITICAL(&protectionMux);
   const uint32_t resetGeneration = protectionGeneration;
-  const bool eventPending = pendingProtectionIsrReasons != 0;
+  const bool eventPending = pendingProtectionIsrReasons != 0 || !ProtectionTask::resetReadyLocked(resetGeneration);
   portEXIT_CRITICAL(&protectionMux);
   if (eventPending) {
     sendError(409, "событие защиты ещё не обработано");
@@ -2334,7 +2316,8 @@ void handleProtectionReset() {
     return;
   }
   portENTER_CRITICAL(&protectionMux);
-  if (protectionGeneration != resetGeneration || pendingProtectionIsrReasons != 0 ||
+  if (!ProtectionTask::resetReadyLocked(resetGeneration) ||
+      protectionGeneration != resetGeneration || pendingProtectionIsrReasons != 0 ||
       (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
       (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0) {
     portEXIT_CRITICAL(&protectionMux);
@@ -2344,8 +2327,6 @@ void handleProtectionReset() {
   protectionLatched = false;
   protectionIsrReasons = 0;
   firstTripUs = 0;
-  criticalCauses = 0;
-  criticalUnknown = false;
   portEXIT_CRITICAL(&protectionMux);
   if (ampState == AMP_READY) {
     relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, true);
@@ -2356,6 +2337,11 @@ void handleProtectionReset() {
     pendingProtectionIsrReasons != 0 || protectionIsrReasons != 0 ||
     (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
     (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0;
+  if (!newEvent) {
+    ProtectionTask::resetPeaksLocked();
+    criticalCauses = 0;
+    criticalUnknown = false;
+  }
   portEXIT_CRITICAL(&protectionMux);
   if (newEvent) {
     protectionLatched = true;
@@ -2366,7 +2352,6 @@ void handleProtectionReset() {
     sendError(409, "новое событие защиты во время сброса");
     return;
   }
-  protectionPeaks.clear();
   appLogPrintf("amp: protection reset");
   sendState();
 }
@@ -2603,9 +2588,9 @@ void setup() {
     relayPower = true;
     appLogPrintf("amp: restoring cooling after restart");
   }
-  if (MEASUREMENTS_ENABLED) measurements.begin(measurementConfig);
   loadMeasurementCalibration();
   loadPowerScale();
+  if (!ProtectionTask::begin()) appLogPrintf("protection task unavailable; outputs inhibited");
   appLogBegin(prefs.getBool("logging", false));
   appLogPrintf("boot: API %d, reset reason %d", WWW_API_VERSION, static_cast<int>(esp_reset_reason()));
   buildPoints();
@@ -2630,12 +2615,10 @@ void setup() {
 
 void loop() {
   updatePttCooling();
+  ProtectionTask::refresh();
   updateCriticalProtection();
-  freezeProtectionPeaks();
-  pollProtectionMeters();
   updateScreenCalibration();
   updateCriticalProtection();
-  freezeProtectionPeaks();
   updateLfBoost();
   if (!lfSwitching) updateAutomaticControl();
   updateAmp();

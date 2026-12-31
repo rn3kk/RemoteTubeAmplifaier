@@ -70,6 +70,7 @@ struct Measurements { bool pending = false; bool calibrationTransactionPending()
 struct Calibration { float powerOffset = 0; } measurementCalibration;
 struct MeasurementValue { bool valid; float value; uint32_t sampledAt; };
 float powerScale = NAN;
+namespace ProtectionTask { bool setScale(float) { return true; } }
 bool running = false, screenCalibrationTx = false, pttCommandActive = false;
 bool screenCalibrationRunning() { return running; }
 int status = 0;

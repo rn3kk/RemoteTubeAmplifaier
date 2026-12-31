@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <math.h>
 
-// One completed channel per poll. Only the main task accesses the ring.
+// One completed channel per poll. Only the protection task accesses the ring.
 class ProtectionPeaks {
 public:
   static constexpr uint32_t pollMs = 5;

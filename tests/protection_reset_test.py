@@ -31,6 +31,12 @@ pre=r"""
 struct Mux{}; Mux protectionMux;
 volatile uint64_t firstTripUs=0;
 struct PeakMock { bool cleared=false; void clear(){cleared=true;} } protectionPeaks;
+namespace ProtectionTask {
+bool failed = false, ready = true;
+bool resetReadyLocked(uint32_t) { return ready; }
+void resetPeaksLocked() { protectionPeaks.clear(); }
+}
+
 uint32_t protectionGeneration=3, nowMs=1000; volatile uint8_t pendingProtectionIsrReasons=0, protectionIsrReasons=1;
 bool protectionInterruptsReady=true,protectionLatched=true,criticalUnknown=false;
 uint16_t criticalCauses=1;
@@ -64,6 +70,10 @@ int main(){
  handleProtectionReset();
  assert(errors==1&&lastStatus==409&&on==0&&relayHv&&!relayPttAvailable);
  assert(!protectionPeaks.cleared); firstTripUs=123;
+ reset(); ProtectionTask::failed=true; reject(); assert(lastStatus==503 && !protectionPeaks.cleared);
+ ProtectionTask::failed=false;
+ reset(); ProtectionTask::ready=false; reject(); assert(!protectionPeaks.cleared);
+ ProtectionTask::ready=true;
  reset();measurements.a.sampledAt=500;measurements.s.sampledAt=500;handleProtectionReset();assert(!protectionLatched&&relayHv);
  assert(protectionPeaks.cleared&&firstTripUs==0);
  reset();measurements.a.sampledAt=499;reject();

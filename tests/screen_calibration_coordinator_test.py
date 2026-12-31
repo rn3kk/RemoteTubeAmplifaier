@@ -170,6 +170,21 @@ struct MockMeasurements {
   const char *readCalibrationScreen(float &out) { ++rawCalls; if (readFail) return "sensor"; out=raw; return nullptr; }
   void setCalibration(float, float, bool, float) {}
 } measurements;
+namespace ProtectionTask {
+bool permit = true;
+bool permitsLocked(bool) { return permit; }
+void wakeFromISR() {}
+}
+
+namespace ProtectionTask {
+const char *setTemporaryScreenLimit() { return measurements.setTemporaryScreenLimit(); }
+const char *setWorkingScreenLimit(float idle) { return measurements.setWorkingScreenLimit(idle); }
+bool commitScreenCalibration(float idle) { return measurements.commitScreenCalibration(idle); }
+const char *rollbackScreenCalibration() { return measurements.rollbackScreenCalibration(); }
+const char *readCalibrationStatus(uint16_t &s) { return measurements.readCalibrationStatus(s); }
+const char *readCalibrationScreen(float &v) { return measurements.readCalibrationScreen(v); }
+}
+
 struct MeasurementCalibration { float anodeOffset=0, screenOffset=0, gridOffset=0, powerOffset=0, screenIdle=0; uint32_t idleValid=0; };
 MeasurementCalibration measurementCalibration;
 MeasurementCalibration screenCalibrationRecovery;

@@ -59,6 +59,12 @@ prefix = r"""
 #include <vector>
 using std::string;
 const int LOW=0, HIGH=1;
+namespace ProtectionTask {
+bool failed=false, ready=true;
+bool txReady() { return ready; }
+struct Frame { uint16_t causes=0; bool unknown=false; } current;
+}
+
 const uint8_t PROTECTION_CAUSE_CRITICAL_GPIO=1;
 const uint16_t PROTECTION_CAUSE_GPIO16=1u<<14;
 volatile uint8_t protectionIsrReasons=0, pendingProtectionIsrReasons=0;
@@ -153,6 +159,9 @@ void setPin(int pin,int level) { pinLevel[pin]=level; if(pin==PTT_MONITOR_PIN) {
 """
 tests = r"""
 static void resetHarness() {
+  ProtectionTask::ready=true;
+  ProtectionTask::failed=false;
+  ProtectionTask::current={};
   mockNow=100; pinLevel[INA_CRITICAL_PIN]=HIGH;
   protectionLatched=false; protectionIsrReasons=0; pendingProtectionIsrReasons=0; criticalUnknown=false; criticalCauses=0; ampStartPending=false; relayPttAvailable=true; relayHv=true; relayAnodePsu=true;
   ampState=AMP_READY; ampStateSince=0; relayPower=true; relaySoftstart=true; lfBoost=true;
@@ -288,6 +297,7 @@ int main() {
   testNormalTxRequires(measurements.anodeReady);
   testNormalTxRequires(measurements.screenReady);
   testNormalTxRequires(relayHv);
+  testNormalTxRequires(ProtectionTask::ready);
   testPttRequiresRequestAndMonitorReady();
   testPttPersistsCoolingMarkerBeforeEnable();
   testPttStorageWriteFailureAndRebootCooling();

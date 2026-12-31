@@ -121,6 +121,22 @@ bool protectionLatched = false, criticalUnknown = false, protectionInterruptsRea
 uint16_t criticalCauses = 0;
 volatile uint64_t firstTripUs=0;
 struct PeakMock { bool cleared=false; void clear(){cleared=true;} } protectionPeaks;
+namespace ProtectionTask {
+struct Frame { uint16_t causes=0; bool unknown=false; } current;
+}
+
+namespace ProtectionTask {
+bool failed = false, ready = true;
+bool resetReadyLocked(uint32_t) { return ready; }
+void resetPeaksLocked() { protectionPeaks.clear(); }
+}
+
+namespace ProtectionTask {
+bool permit = true;
+bool permitsLocked(bool) { return permit; }
+void wakeFromISR() {}
+}
+
 volatile uint8_t protectionIsrReasons = 0, pendingProtectionIsrReasons = 0;
 volatile uint32_t protectionGeneration = 0;
 esp_err_t gpio_install_isr_service(int) { return failInstall ? ESP_FAIL : ESP_OK; }
@@ -251,6 +267,9 @@ static void testPttRequestAndDurableMarker() {
   GPIO.status1.val = BIT(11);
   updateCriticalProtection();
   assert(!registered43 && !protectionLatched && setRelay(42,true));
+  ProtectionTask::permit=false;
+  assert(!setRelay(42,true) && !setRelay(15,true));
+  ProtectionTask::permit=true;
   powerHistoryFlags=POWER_HISTORY_ON;
   assert(!setRelay(15,true) && isOff(15));
   powerHistoryFlags=POWER_HISTORY_ON | POWER_HISTORY_COOLING;

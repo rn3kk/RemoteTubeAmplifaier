@@ -19,27 +19,11 @@ struct String : std::string {
   String(const std::string &v) : std::string(v) {}
   explicit String(uint32_t v) : std::string(std::to_string(v)) {}
 };
-MockWire Wire;
-Measurements measurements;
-ProtectionPeaks protectionPeaks;
-uint64_t clockUs = 0, firstTripUs = 0;
-uint32_t millis() { return clockUs / 1000; }
-uint64_t esp_timer_get_time() { return clockUs; }
-int protectionMux = 0;
-void portENTER_CRITICAL(int *) {}
-void portEXIT_CRITICAL(int *) {}
-bool protectionLatched = false;
-float powerScale = 10;
-struct Calibration {
-  float anodeOffset = 1, gridOffset = 0, screenOffset = 2, powerOffset = 0;
-  float screenIdle = 30;
-  bool idleValid = true;
-} measurementCalibration;
+#include "ProtectionHost.h"
 """
 main = r"""
 int main() {
-  measurements.begin({1,2,0x41,0x40,1,2,3,0.05f,0.39f,20,470,1,1,1,1});
-  measurements.setCalibration(1,2,true,30);
+  assert(ProtectionTask::begin());
   for (int ms = 0; ms <= 340; ++ms) {
     clockUs = ms * 1000;
     Wire.registers[255] = ms == 5 ? 0x2260 : 0x3220;
@@ -47,16 +31,21 @@ int main() {
         (ms == 110 ? 8000 : ms == 330 ? 9600 : 800);
     Wire.registers[3] = 975 * 8;
     Wire.registers[5] = 1175 * 8;
-    pollProtectionMeters();
+    tick();
   }
   assert(protectionPeaksJson() == "null");
   firstTripUs = 320000;
   protectionLatched = true;
+  protectionIsrReasons = 1;
+  ++protectionGeneration;
+  tick();
   puts(protectionPeaksJson().c_str());
   clockUs = 1000000;
   powerScale = 3;
-  pollProtectionMeters();
+  assert(ProtectionTask::setScale(3));
+  tick();
   puts(protectionPeaksJson().c_str());
+  shutdownWorker();
 }
 """
 with tempfile.TemporaryDirectory() as temp:
