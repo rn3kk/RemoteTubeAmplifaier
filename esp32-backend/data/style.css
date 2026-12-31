@@ -297,3 +297,24 @@ input[type=range], label.mode input { accent-color: var(--ui-accent); }
 
 .header-frequency { font: bold 22px monospace; white-space: nowrap; }
 @media (max-width: 520px) { .header-frequency { font-size: 16px; } #amp .head { flex-wrap: wrap; } }
+
+
+/* Локальная справка по подключению и защите. */
+.help-panel { color: #dce7ec; line-height: 1.55; }
+.help-panel h2 { margin: 0 0 8px; font-size: 20px; }
+.help-panel p, .help-panel ol { max-width: 85ch; }
+.help-panel ol { padding-left: 1.5em; }
+.help-panel li { margin-bottom: 6px; }
+.help-warning { padding: 10px 12px; border-left: 3px solid #f1b96a; background: #211e19; }
+.help-panel details { border-top: 1px solid var(--ui-line); }
+.help-panel summary, .help-panel a { padding: 12px 0; color: var(--ui-accent); cursor: pointer; }
+.help-panel a { display: inline-block; }
+.help-panel summary { font-weight: 600; }
+.help-table { width: 100%; max-width: 85ch; border-collapse: collapse; }
+.help-table th, .help-table td { padding: 8px; border-bottom: 1px solid var(--ui-line); text-align: left; vertical-align: top; }
+.help-table td:first-child { white-space: nowrap; color: var(--ui-accent); }
+#page-tab-work { scroll-margin-top: 180px; }
+@media (max-width: 600px) {
+  .help-panel { padding: 10px; overflow-wrap: anywhere; }
+  .help-table { font-size: 13px; }
+}

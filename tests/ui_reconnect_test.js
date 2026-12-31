@@ -35,6 +35,18 @@ async function main(){
   assert.equal(el('c-anode').textContent,'Анодное 3000 В: нет данных');
   assert.equal(el('txallow').textContent,'PTT: нет данных');
   assert.equal(el('freq').textContent,'—');
+  const html = fs.readFileSync('esp32-backend/data/index.html', 'utf8');
+  assert.match(html, /id="page-tab-help" data-tab="help"/);
+  assert.match(html, /id="tab-help" data-panel="help" hidden/);
+  const beforeHelp = requests.length;
+  context.selectPageTab('help');
+  assert.equal(el('tab-help').hidden, false);
+  assert.equal(el('page-tab-help')['aria-selected'], 'true');
+  assert.equal(el('tab-work').hidden, true);
+  context.selectPageTab('work');
+  assert.equal(el('tab-help').hidden, true);
+  assert.equal(el('tab-work').hidden, false);
+  assert.equal(requests.length, beforeHelp, 'Offline help must not contact the controller');
   assert.equal(timeouts.length,1);
   await assert.rejects(vm.runInContext("post('/api/power')",context),TypeError);
   assert.equal(requests.filter(r=>r.options && r.options.method==='POST').length,0);

@@ -38,7 +38,7 @@ let stateRefreshTimer = 0;
 
 const $ = id => document.getElementById(id);
 
-const PAGE_NAMES = ['work', 'settings', 'service', 'diagnostics', 'logs'];
+const PAGE_NAMES = ['work', 'settings', 'service', 'diagnostics', 'logs', 'help'];
 
 function setPageSelection(name) {
   selectedPage = name;
