@@ -1,4 +1,4 @@
-const API_VERSION = 17;  // должна совпадать с WWW_API_VERSION в прошивке
+const API_VERSION = 18;  // должна совпадать с WWW_API_VERSION в прошивке
 const TUNE_MAX = 2162;  // КПЕ и вариометр: 190° = 180° + 10° запас на проворот
 const MAX_FOR = {cap: TUNE_MAX, vario: TUNE_MAX};
 const STEPS = [-100, -10, -1, 1, 10, 100];
@@ -27,8 +27,58 @@ let measurementDirty = false;
 let measurementSaving = false;
 let controlSaving = false;
 let targetFrequency = 0;
+let controllerAvailable = false;
+let selectedPage = 'work';
+let previousPage = 'work';
+let powerCalibrationDirty = false;
+let powerCalibrationSaving = false;
+let tableLoaded = false;
+let tableLoading = false;
+let stateRefreshTimer = 0;
 
 const $ = id => document.getElementById(id);
+
+const PAGE_NAMES = ['work', 'settings', 'service', 'diagnostics', 'logs'];
+
+function setPageSelection(name) {
+  selectedPage = name;
+  for (const page of PAGE_NAMES) {
+    const tab = $('page-tab-' + page);
+    tab.classList.toggle('active', page === name);
+    tab.setAttribute('aria-selected', String(page === name));
+    if (page !== 'logs') $('tab-' + page).hidden = page !== name;
+  }
+}
+
+function selectPageTab(name) {
+  if (name === 'logs') {
+    if (selectedPage !== 'logs') previousPage = selectedPage;
+    setPageSelection('logs');
+    openLogs();
+    return;
+  }
+  setPageSelection(name);
+}
+
+function handlePageTab(event) {
+  selectPageTab(event.currentTarget.getAttribute('data-tab'));
+}
+
+function restorePageTab() {
+  selectPageTab(previousPage);
+}
+
+for (const page of PAGE_NAMES) $('page-tab-' + page).addEventListener('click', handlePageTab);
+
+function setConnectionAvailable(available) {
+  controllerAvailable = available;
+  const controls = document.querySelectorAll('button, input, select');
+  for (const control of controls) {
+    if (control.id === 'close-logs' || control.getAttribute('data-tab') !== null) continue;
+    control.disabled = !available;
+  }
+  if (available && powerCalibrationSaving) $('power-calibration-save').disabled = true;
+}
 
 function showControl(s) {
   const supported = s.control === 'auto' || s.control === 'manual';
@@ -77,11 +127,11 @@ $('control-manual').addEventListener('click', chooseManualControl);
 $('control-auto').addEventListener('click', chooseAutomaticControl);
 
 function canSelectCell() {
-  return state && (typeof state.canSelect === 'boolean' ? state.canSelect : canTune());
+  return controllerAvailable && state && (typeof state.canSelect === 'boolean' ? state.canSelect : canTune());
 }
 
 function canEditCell() {
-  return state && (typeof state.canEdit === 'boolean' ? state.canEdit : canTune());
+  return controllerAvailable && state && (typeof state.canEdit === 'boolean' ? state.canEdit : canTune());
 }
 
 function showLogging(s) {
@@ -151,9 +201,8 @@ async function saveLogging() {
 }
 
 function openLogs() { selectLogTab(true); }
-function closeLogs() { selectLogTab(false); }
+function closeLogs() { selectLogTab(false); restorePageTab(); }
 function cancelLogs(event) { event.preventDefault(); closeLogs(); }
-$("open-logs").addEventListener("click", openLogs);
 $("close-logs").addEventListener("click", closeLogs);
 $("log-panel").addEventListener("cancel", cancelLogs);
 $('logging').addEventListener('change', saveLogging);
@@ -168,20 +217,57 @@ function withDegrees(v) {
 }
 
 function post(url) {
+  if (!controllerAvailable) return Promise.reject(new TypeError('Нет связи с контроллером.'));
   return fetch(url, {method: 'POST'}).then(r => r.json().then(j => {
     if (!r.ok) throw new Error(j.error || ('ошибка ' + r.status));
     return j;
   }));
 }
 
+function showOfflineState() {
+  $('ampstate').textContent = 'Нет связи';
+  $('ampnote').textContent = 'Состояние усилителя недоступно';
+  $('power').hidden = false;
+  $('power').textContent = 'Нет связи';
+  $('power').className = '';
+  $('resetprot').hidden = true;
+  chip('c-power', '', 'Питание: нет данных');
+  chip('c-soft', '', 'Плавный пуск: нет данных');
+  chip('c-psu', '', 'Анодный БП: нет данных');
+  chip('c-anode', '', 'Анодное 3000 В: нет данных');
+  chip('c-lf', '', 'Подстёжка НЧ: нет данных');
+  chip('c-ptt', '', 'Реле PTT: нет данных');
+  chip('c-prot', '', 'Защита: нет данных');
+  chip('c-cap', '', 'КПЕ: нет данных');
+  chip('c-vario', '', 'Вариометр: нет данных');
+  chip('c-switch', '', 'Переключатель: нет данных');
+  $('txallow').className = '';
+  $('txallow').textContent = 'PTT: нет данных';
+  $('control-auto').classList.toggle('active', false);
+  $('control-manual').classList.toggle('active', false);
+  $('control-auto').setAttribute('aria-pressed', 'false');
+  $('control-manual').setAttribute('aria-pressed', 'false');
+  $('control-note').textContent = 'Нет связи с контроллером; режим управления неизвестен.';
+  $('freq').textContent = '—';
+  $('cap').textContent = '—';
+  $('vario').textContent = '—';
+  $('sw').textContent = '—';
+  $('swlabel').textContent = '—';
+  $('swpos').textContent = '—';
+  $('swhomestatus').textContent = 'Геркон: нет данных';
+  $('switchstate').textContent = 'Состояние переключателя недоступно';
+  chip('tci-link', '', 'TCI: нет данных от контроллера');
+  chip('tci-running', '', 'Трансивер: состояние неизвестно');
+  $('tci-frequency').textContent = '—';
+  $('tci-modulation').textContent = '—';
+  showMeasurements(null);
+}
+
 function showError(e) {
   $('error').textContent = e instanceof TypeError ? 'нет связи с контроллером' : e.message;
   if (e instanceof TypeError) {
-    showMeasurements(null);
-    chip('tci-link', 'bad', 'TCI: нет данных от контроллера');
-    chip('tci-running', '', 'Трансивер: состояние неизвестно');
-    $('tci-frequency').textContent = '—';
-    $('tci-modulation').textContent = '—';
+    setConnectionAvailable(false);
+    showOfflineState();
   }
 }
 
@@ -303,7 +389,7 @@ function mmss(until) {
 }
 
 function showAmpState() {
-  if (!state) return;
+  if (!state || !controllerAvailable) return;
   let text = AMP_NAMES[state.amp] || state.amp;
   if (locked()) text += ': ' + mmss(remainUntil);
   $('ampstate').textContent = text;
@@ -403,6 +489,19 @@ const SENSOR_STATUS = {
   out_of_range: "измерение вне диапазона"
 };
 
+function setMeter(id, value, min, max, bipolar) {
+  const bar = $(id);
+  if (!bar.style) return;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    bar.style.clipPath = "inset(0 100% 0 0)";
+    return;
+  }
+  const percent = Math.max(0, Math.min(100, 100 * (value - min) / (max - min)));
+  if (bipolar && percent < 50) bar.style.clipPath = "inset(0 50% 0 " + percent + "%)";
+  else if (bipolar) bar.style.clipPath = "inset(0 " + (100 - percent) + "% 0 50%)";
+  else bar.style.clipPath = "inset(0 " + (100 - percent) + "% 0 0)";
+}
+
 function showMeasurements(m) {
   const known = m && m.configured;
   const number = function (value, places) {
@@ -411,7 +510,22 @@ function showMeasurements(m) {
   $("measure-anode").textContent = number(m && m.anodeMa, 1);
   $("measure-grid").textContent = number(m && m.gridMa, 3);
   $("measure-screen").textContent = number(m && m.screenMa, 1);
-  $("measure-power").textContent = number(m && m.powerUa, 1);
+  const powerUa = m && m.powerUa;
+  const powerW = m && m.powerW;
+  const powerScale = m && m.powerScale;
+  const calibratedPower = typeof powerScale === "number" && Number.isFinite(powerScale) && powerScale > 0;
+  const powerAvailable = typeof powerW === "number" && Number.isFinite(powerW);
+  setMeter("bar-anode", m && m.anodeMa, 0, 1000, false);
+  setMeter("bar-screen", m && m.screenMa, 0, 80, false);
+  setMeter("bar-grid", m && m.gridMa, -1, 1, true);
+  setMeter("bar-power", calibratedPower ? powerW : null, 0, 1500, false);
+  $("measure-power").textContent = calibratedPower ? (powerAvailable ? number(powerW, 1) : "Нет данных") : number(powerUa, 1);
+  $("measure-power-unit").textContent = calibratedPower ? "Вт" : "мкА";
+  const powerScaleText = calibratedPower ? Number(powerScale.toPrecision(6)).toString() : "";
+  $("measure-power-calibration").textContent = calibratedPower
+    ? powerAvailable ? "Коэффициент " + powerScaleText + " Вт/мкА" : "Коэффициент " + powerScaleText + " Вт/мкА; мощность недоступна"
+    : "Коэффициент мощности не задан";
+  $("power-raw-current").textContent = number(powerUa, 1);
   const status = known && m.ina226 === "ok" && m.ina3221 === "ok";
   $("measurement-state").textContent = !known ? "Датчики не настроены" : status ? "Датчики отвечают" : "Ошибка датчика";
   $("measurement-ina226").textContent = "INA226: " + (m ? SENSOR_STATUS[m.ina226] || m.ina226 : "нет данных");
@@ -422,12 +536,13 @@ function showMeasurements(m) {
   if (causes & 0x100) messages.push("вторая сетка");
   if (causes & 0x80) messages.push("канал мощности");
   if (m && m.criticalUnknown) messages.push("причина не определена");
-  $("measurement-protection").textContent = state && state.protectLatched ? "Защита сработала" :
+  $("measurement-protection").textContent = !controllerAvailable ? "Нет связи: состояние защиты неизвестно" :
+    state && state.protectLatched ? "Защита сработала" :
     !m || !m.anodeLimitSet ? "Порог INA3221 не настроен" :
     m.screenLimitSet ? "Пороги INA3221 заданы" : "Порог второй сетки не задан";
-  $("measurement-reason").textContent = messages.length ? "Причина: " + messages.join(", ") :
+  $("measurement-reason").textContent = !m ? "Нет связи: измерения недоступны" : messages.length ? "Причина: " + messages.join(", ") :
     "Линия CRITICAL и внешняя защёлка не проверены";
-  $("measurement-reset").disabled = !state || !state.protectLatched;
+  $("measurement-reset").disabled = !controllerAvailable || !state || !state.protectLatched;
   const calRunning = m && m.calibrationState >= 1 && m.calibrationState <= 3;
   $("screen-calibration-start").disabled = !m || calRunning || (m.calibrationFault && !m.calibrationRetry);
   $("screen-calibration-cancel").disabled = !calRunning;
@@ -493,7 +608,43 @@ $("measurement-form").addEventListener("input", measurementFormChanged);
 $("measurement-form").addEventListener("submit", saveMeasurements);
 $("measurement-reset").addEventListener("click", resetMeasurementProtection);
 
+function powerCalibrationChanged() { powerCalibrationDirty = true; }
+async function savePowerCalibration(event) {
+  event.preventDefault();
+  if (powerCalibrationSaving || !controllerAvailable) return;
+  const referenceUa = Number($("power-reference-ua").value);
+  const referenceW = Number($("power-reference-w").value);
+  if (!Number.isFinite(referenceUa) || referenceUa <= 0 || !Number.isFinite(referenceW) || referenceW <= 0) {
+    $("power-calibration-message").textContent = "Введите положительные значения мкА и Вт.";
+    return;
+  }
+  const body = new URLSearchParams();
+  body.set("referenceUa", $("power-reference-ua").value);
+  body.set("referenceW", $("power-reference-w").value);
+  powerCalibrationSaving = true;
+  $("power-calibration-save").disabled = true;
+  $("power-calibration-message").textContent = "Сохранение...";
+  try {
+    const response = await fetch("/api/measurements/power-calibration", {method: "POST", body: body});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || ("ошибка " + response.status));
+    powerCalibrationDirty = false;
+    showState(result);
+    $("power-calibration-message").textContent = "Соответствие сохранено.";
+  } catch (error) {
+    if (error instanceof TypeError) showError(error);
+    $("power-calibration-message").textContent = error instanceof TypeError
+      ? "Нет связи с контроллером." : error.message;
+  } finally {
+    powerCalibrationSaving = false;
+    $("power-calibration-save").disabled = !controllerAvailable;
+  }
+}
+$("power-calibration-form").addEventListener("input", powerCalibrationChanged);
+$("power-calibration-form").addEventListener("submit", savePowerCalibration);
+
 function showState(s) {
+  setConnectionAvailable(true);
   // при смене частоты переходим на её диапазон
   const freqChanged = !state || state.freq !== s.freq;
   if (freqChanged) {
@@ -533,7 +684,7 @@ function showState(s) {
 
   $('tuning').checked = s.tuning;
   $('panel').hidden = !s.tuning;
-  $('files').hidden = !s.tuning;
+  $('files').hidden = false;
   const ready = s.freq > 0;
   $('hint').textContent = ready ? 'Настройка для частоты ' + s.freq + ' кГц' : 'Выберите частоту в таблице';
   for (const el of $('panel').querySelectorAll('button, input')) el.disabled = !ready || !canEditCell();
@@ -734,28 +885,44 @@ $('importfile').onchange = () => {
     })).catch(showError);
 };
 
-fetch('/api/table').then(r => r.json()).then(bands => {
-  bands.forEach((band, index) => {
-    const tab = document.createElement('button');
-    tab.textContent = band.name;
-    tab.onclick = () => showBand(index);
-    $('bands').appendChild(tab);
-    bandTabs.push(tab);
-    const box = document.createElement('div');
-    box.className = 'band';
-    for (const [freq, cap, vario, saved] of band.points) {
-      const b = document.createElement('button');
-      b.textContent = freq;
-      b.classList.toggle('saved', !!saved);
-      b.onclick = () => command('/api/select?freq=' + freq);
-      box.appendChild(b);
-      buttons[freq] = b;
-      bandOf[freq] = index;
-    }
-    $('table').appendChild(box);
-    bandBoxes.push(box);
-  });
-  showBand(0);
-  refresh();
-  setInterval(refresh, 1000);
-}).catch(showError);
+async function loadTable() {
+  if (tableLoaded || tableLoading) return;
+  tableLoading = true;
+  try {
+    const response = await fetch('/api/table', {cache: 'no-store'});
+    if (!response.ok) throw new Error('Не удалось получить таблицу: ' + response.status);
+    const bands = await response.json();
+    bands.forEach((band, index) => {
+      const tab = document.createElement('button');
+      tab.textContent = band.name;
+      tab.onclick = () => showBand(index);
+      $('bands').appendChild(tab);
+      bandTabs.push(tab);
+      const box = document.createElement('div');
+      box.className = 'band';
+      for (const [freq, cap, vario, saved] of band.points) {
+        const b = document.createElement('button');
+        b.textContent = freq;
+        b.classList.toggle('saved', !!saved);
+        b.onclick = () => command('/api/select?freq=' + freq);
+        box.appendChild(b);
+        buttons[freq] = b;
+        bandOf[freq] = index;
+      }
+      $('table').appendChild(box);
+      bandBoxes.push(box);
+    });
+    tableLoaded = true;
+    showBand(0);
+    refresh();
+    if (!stateRefreshTimer) stateRefreshTimer = setInterval(refresh, 1000);
+  } catch (error) {
+    showError(error);
+    setTimeout(loadTable, 2000);
+  } finally {
+    tableLoading = false;
+  }
+}
+
+setConnectionAvailable(false);
+loadTable();

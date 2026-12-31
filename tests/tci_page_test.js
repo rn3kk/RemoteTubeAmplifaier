@@ -20,16 +20,21 @@ class Element {
   appendChild() {}
   addEventListener() {}
   setAttribute(name, value) { this[name] = value; }
+  getAttribute(name) { return this[name] === undefined ? null : this[name]; }
   querySelectorAll() { return []; }
 }
 
 const elements = new Map();
 function element(id) {
-  if (!elements.has(id)) elements.set(id, new Element());
+  if (!elements.has(id)) {
+    const value = new Element();
+    value.id = id;
+    elements.set(id, value);
+  }
   return elements.get(id);
 }
 const context = vm.createContext({
-  document: {getElementById: element, createElement() { return new Element(); }},
+  document: {getElementById: element, createElement() { return new Element(); }, querySelectorAll() { return [element('close-logs'), element('power')]; }},
   window: {addEventListener() {}}, navigator: {}, location: {},
   setInterval() { return 1; }, clearInterval() {},
   fetch() { return new Promise(function () {}); },
@@ -162,7 +167,8 @@ async function testLogs() {
 async function testControl() {
   context.controlState = {tci: {...tci, link: 'connected', running: true}, control: 'auto',
     tuning: false, amp: 'ready', freq: 7100, swmax: 5, sw: 1, api: 8,
-    canSelect: false, canEdit: false, pttAllowed: false, pttReason: 'перестройка', autoTarget: 7125};
+    canSelect: false, canEdit: false, pttAllowed: false, pttReason: 'перестройка', autoTarget: 7125,
+    saved: true, cap: 101, vario: 200, pcap: 100, pvario: 200, psw: 1};
   vm.runInContext('showState(controlState)', context);
   assert.equal(vm.runInContext('canSelectCell()', context), false);
   assert.equal(vm.runInContext('canEditCell()', context), false);
@@ -204,4 +210,20 @@ async function testControl() {
   assert(html.includes('id="control-manual"'));
   console.log('Control page tests passed');
 }
-testSave().then(testLogs).then(testControl).catch(function (error) { console.error(error); process.exitCode = 1; });
+
+function testPowerDisplay() {
+  context.powerMeasureState = {powerUa: 100, powerW: 0.000001, powerScale: 0.00000001,
+    configured: false, criticalCauses: 0, calibrationRecovery: null};
+  vm.runInContext('showMeasurements(powerMeasureState)', context);
+  assert.equal(element('measure-power').textContent, '0.0');
+  assert.equal(element('measure-power-unit').textContent, 'Вт');
+  assert(element('measure-power-calibration').textContent.includes('1e-8 Вт/мкА'));
+  context.powerMeasureState.powerW = null;
+  vm.runInContext('showMeasurements(powerMeasureState)', context);
+  assert.equal(element('measure-power').textContent, 'Нет данных');
+  assert.equal(element('measure-power-unit').textContent, 'Вт');
+  vm.runInContext('setConnectionAvailable(false)', context);
+  assert.equal(element('close-logs').disabled, false, 'Keep the local log close button available offline');
+  assert.equal(element('power').disabled, true, 'Keep amplifier commands disabled offline');
+}
+testSave().then(testLogs).then(testControl).then(testPowerDisplay).catch(function (error) { console.error(error); process.exitCode = 1; });

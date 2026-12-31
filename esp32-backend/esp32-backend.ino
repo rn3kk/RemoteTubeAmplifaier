@@ -77,7 +77,7 @@ const int PTT_MONITOR_PIN = 17;           // PC817, active LOW: transceiver requ
 const int RELAY_PTT_AVAILABLE_PIN = 15;  // реле 6: разрешение PTT (PTT_IS_AVAILABLE), NO в цепи запроса
 
 // Версия API для файлов веб-страницы: страница сверяет её со своей и предупреждает о расхождении
-const int WWW_API_VERSION = 17;
+const int WWW_API_VERSION = 18;
 
 // Опрос включён по запросу; номиналы и полярность требуют стендовой проверки.
 const bool MEASUREMENTS_ENABLED = true;
@@ -98,6 +98,7 @@ struct MeasurementCalibration {
   float screenIdle;
   uint32_t idleValid;
 };
+float powerScale = NAN;  // Вт/мкА; NAN означает, что коэффициент не задан.
 MeasurementCalibration measurementCalibration = {};
 MeasurementCalibration screenCalibrationRecovery = {};
 bool screenCalibrationRecoveryAvailable = false;
@@ -1797,6 +1798,58 @@ void handleScreenCalibration() {
   sendState();
 }
 
+// Линейная калибровка проходит через ноль; коэффициент хранится отдельно от калибровки защиты.
+void loadPowerScale() {
+  float stored = NAN;
+  if (prefs.getBytesLength("power_scale") == sizeof(stored) &&
+      prefs.getBytes("power_scale", &stored, sizeof(stored)) == sizeof(stored) &&
+      isfinite(stored) && stored > 0.0f)
+    powerScale = stored;
+  else
+    powerScale = NAN;
+}
+
+void handlePowerCalibration() {
+  if (screenCalibrationRunning() || screenCalibrationTx || measurements.calibrationTransactionPending() ||
+      pttCommandActive) {
+    sendError(409, "Передача или калибровка активна");
+    return;
+  }
+  float referenceUa = 0.0f;
+  float referenceW = 0.0f;
+  if (!readCalibrationArgument("referenceUa", referenceUa) || referenceUa <= 0.0f ||
+      !readCalibrationArgument("referenceW", referenceW) || referenceW <= 0.0f) {
+    sendError(400, "Укажите положительные конечные значения мкА и Вт");
+    return;
+  }
+  const float next = referenceW / referenceUa;
+  if (!isfinite(next) || next <= 0.0f) {
+    sendError(400, "Коэффициент вне допустимого диапазона");
+    return;
+  }
+  if (checkedPreferencesSave(prefs, "power_scale", next) != CheckedSaveResult::Ok) {
+    powerScale = NAN;
+    sendError(500, "Не удалось проверить сохранение коэффициента мощности");
+    return;
+  }
+  powerScale = next;
+  sendState();
+}
+
+String powerNumber(float value) {
+  if (!isfinite(value)) return String("null");
+  char text[24];
+  snprintf(text, sizeof(text), "%.9g", static_cast<double>(value));
+  return String(text);
+}
+
+String powerWattsNumber(const MeasurementValue &value, uint32_t now) {
+  if (!value.valid || now - value.sampledAt > 1000 || !isfinite(powerScale) || powerScale <= 0.0f)
+    return "null";
+  const float watts = (value.value + measurementCalibration.powerOffset) * powerScale;
+  return powerNumber(watts);
+}
+
 // pcap/pvario/psw - положения из таблицы для текущей частоты
 void sendState() {
   const Point *p = findPoint(currentFreqKhz);
@@ -1866,6 +1919,8 @@ void sendState() {
           ",\"screenRawMa\":" + measurementNumber(measurements.screenRaw(), measurementNow, measurementCalibration.screenOffset) +
           ",\"gridMa\":" + measurementNumber(measurements.grid(), measurementNow, measurementCalibration.gridOffset) +
           ",\"powerUa\":" + measurementNumber(measurements.powerMicroamps(), measurementNow, measurementCalibration.powerOffset) +
+          ",\"powerScale\":" + (isfinite(powerScale) && powerScale > 0.0f ? powerNumber(powerScale) : String("null")) +
+          ",\"powerW\":" + powerWattsNumber(measurements.powerMicroamps(), measurementNow) +
           ",\"screenMa\":" + (measurementCalibration.idleValid ?
               measurementNumber(measurements.screenRaw(), measurementNow, measurementCalibration.screenOffset - measurementCalibration.screenIdle) : String("null")) +
           ",\"screenCalibrated\":" + jsonBool(measurementCalibration.idleValid) +
@@ -2041,7 +2096,7 @@ public:
     const String uri = request.uri();
     const bool writesFlash = uri == "/api/www" || uri == "/api/save" || uri == "/api/reset" ||
         uri == "/api/points.csv" || uri == "/api/tci" || uri == "/api/control" || uri == "/api/logs";
-    const bool changesMeasurements = uri == "/api/measurements/calibration" || uri == "/api/protection/reset" ||
+    const bool changesMeasurements = uri == "/api/measurements/calibration" || uri == "/api/measurements/power-calibration" || uri == "/api/protection/reset" ||
         (uri == "/api/measurements/screen-calibration" && request.arg("action") != "cancel");
     if (!writesFlash && !changesMeasurements) return next();
     request.send(409, "application/json", "{\"error\":\"PTT active\"}");
@@ -2659,6 +2714,7 @@ void setup() {
   }
   if (MEASUREMENTS_ENABLED) measurements.begin(measurementConfig);
   loadMeasurementCalibration();
+  loadPowerScale();
   appLogBegin(prefs.getBool("logging", false));
   appLogPrintf("boot: API %d, reset reason %d", WWW_API_VERSION, static_cast<int>(esp_reset_reason()));
   buildPoints();
@@ -2700,6 +2756,7 @@ void setup() {
   server.on("/api/power", HTTP_POST, handlePower);
   server.on("/api/protection/reset", HTTP_POST, handleProtectionReset);
   server.on("/api/measurements/calibration", HTTP_POST, handleMeasurementCalibration);
+  server.on("/api/measurements/power-calibration", HTTP_POST, handlePowerCalibration);
   server.on("/api/measurements/screen-calibration", HTTP_POST, handleScreenCalibration);
   server.on("/api/servo/scan", HTTP_POST, handleServoScan);
   server.on("/api/servo/id", HTTP_POST, handleServoId);

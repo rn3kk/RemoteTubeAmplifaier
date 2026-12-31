@@ -172,3 +172,128 @@ input[type=range]:disabled { opacity: .4; }
 .measurement-fields label { display: flex; flex-direction: column; gap: 4px; color: #c2c9d0; font-size: 12px; }
 .measurement-fields input { width: 100%; min-height: 36px; padding: 6px; background: #191c21; border: 1px solid #4a4e57; border-radius: 5px; color: #e6e6e6; font-size: 14px; }
 #measurement-calibration-state { font-size: 12px; color: #c2c9d0; }
+
+/* Compact live work screen and tabbed control panels. */
+:root { color-scheme: dark; --ui-bg: #0b1117; --ui-panel: #131d26; --ui-line: #30404b; --ui-accent: #57e1bd; --ui-dim: #a3b5c0; }
+body { background: var(--ui-bg); color: #edf4f7; font-variant-numeric: tabular-nums; }
+.layout { width: min(1280px, 96%); max-width: none; padding: 12px 0 32px; gap: 12px; }
+.area-amp { gap: 8px; }
+#amp, .measurements, .tab-panel, .diagnostics-card { border: 1px solid var(--ui-line); border-radius: 10px; background: var(--ui-panel); }
+#amp { padding: 12px 14px; }
+#amp .amp-title { margin-bottom: 8px; }
+#amp .head { margin-bottom: 6px; }
+#txallow { display: inline-block; margin: 6px 0; padding: 6px 9px; font-size: 13px; }
+#transceiver { display: inline-block; margin: 6px 0 0 10px; padding: 6px 9px; vertical-align: top; }
+#transceiver .title { margin-bottom: 4px; font-size: 12px; }
+#transceiver .chips { display: inline-flex; }
+#transceiver .chip { padding: 3px 7px; font-size: 11px; }
+.radio-values { display: inline-block; margin: 4px 0 0 8px; font-size: 12px; }
+#state { margin-top: 6px; font-size: 13px; }
+.measurements { padding: 10px 12px; }
+.measurements-heading { align-items: center; margin: 0 0 6px; }
+.measurements-heading p { display: none; }
+.measurements-heading h2 { font-size: 15px; }
+.measurements-badge { padding: 3px 7px; }
+.measurement-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.measurement-card { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(82px, .7fr) minmax(100px, 2.5fr) minmax(100px, 1.2fr); align-items: center; gap: 8px; padding: 5px 7px; border: 0; border-radius: 5px; background: #0b151d; }
+.measurement-name { font-size: 12px; }
+.measurement-value { margin: 0; text-align: right; font-size: 19px; }
+.measurement-scale { height: 9px; }
+.measurement-range { display: block; margin: 0; font-size: 10px; }
+.measurement-range > span:not(#measure-power-calibration) { display: none; }
+.measurement-detail { display: none; }
+.measurement-card:last-child .measurement-scale { display: none; }
+.measurement-card:last-child .measurement-range { grid-column: 3 / 5; color: var(--ui-dim); }
+.page-tabs { display: flex; gap: 2px; overflow-x: auto; border-bottom: 1px solid var(--ui-line); }
+.page-tab, .page-tab:hover:enabled { flex: 0 0 auto; min-height: 38px; padding: 7px 14px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--ui-dim); }
+.page-tab.active { border-bottom-color: var(--ui-accent); color: var(--ui-accent); }
+.tab-panel { padding: 14px; min-width: 0; }
+.tab-panel[hidden] { display: none; }
+.area-table, .area-tune, .area-extra { padding: 0; border: 0; background: transparent; }
+#bands { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+#bands button, .band button { min-height: 36px; padding: 6px 9px; font-size: 13px; }
+.band { gap: 6px; border: 0; border-radius: 0; padding: 2px 0; background: transparent; }
+#control-mode, #tci-settings, #panel, .power-calibration { border: 1px solid var(--ui-line); border-radius: 8px; background: #0b151d; padding: 12px; }
+#control-mode button.active { background: var(--ui-accent); color: #092522; border-color: var(--ui-accent); }
+#panel { margin-top: 12px; border-color: #426457; }
+.diagnostics-card { padding: 14px; }
+.diagnostics-card h2, .power-calibration h2 { margin: 0 0 10px; font-size: 16px; }
+.measurement-status { margin-top: 0; }
+.power-calibration { margin: 0 0 14px; }
+.power-calibration p { margin: 4px 0 10px; color: var(--ui-dim); font-size: 13px; }
+.power-calibration-current { margin: 8px 0; color: var(--ui-dim); }
+.power-calibration form { display: flex; flex-wrap: wrap; align-items: end; gap: 9px; }
+.power-calibration label { display: flex; flex-direction: column; gap: 4px; margin: 0; color: var(--ui-dim); font-size: 12px; }
+.power-calibration input { width: 150px; min-height: 38px; padding: 6px 8px; border: 1px solid var(--ui-line); border-radius: 6px; background: var(--ui-bg); color: inherit; font: inherit; }
+#power-calibration-message { min-height: 20px; color: var(--ui-accent); font-size: 12px; }
+#files { margin: 0 0 12px; }
+#service { padding-top: 10px; border-top: 1px solid var(--ui-line); }
+#service summary { color: #edf4f7; }
+#error { color: #ff998d; }
+@media (max-width: 720px) {
+  .layout { width: 96%; padding-top: 8px; }
+  .measurement-card { grid-template-columns: minmax(95px, 1fr) minmax(74px, auto) minmax(60px, 1.2fr); gap: 6px; }
+  .measurement-range { display: none; }
+  .measurement-card:last-child .measurement-range { display: block; grid-column: 1 / -1; }
+  #transceiver { display: block; margin: 8px 0 0; }
+  .radio-values { display: block; margin-left: 0; }
+}
+
+/* Compact operating display. */
+.layout { display: block; }
+.area-amp { display: block; }
+#amp { border: 0; background: transparent; padding: 0; }
+#amp .head { display: flex; gap: 12px; align-items: center; margin: 0; padding: 8px 0; }
+#amp .amp-title { margin: 0; font-size: 24px; letter-spacing: 1px; }
+#ampstate { margin-right: auto; font-size: 15px; color: var(--ui-accent); }
+#txallow { margin: 0 0 6px; }
+.amp-details { margin: 4px 0 8px; color: var(--ui-dim); }
+.amp-details summary { cursor: pointer; }
+.amp-details .chips { margin-top: 8px; }
+.measurements { position: sticky; top: 0; z-index: 3; height: 168px; padding: 4px 0; border: 0; border-radius: 0; background: var(--ui-bg); box-shadow: 0 5px 14px #0b1117; }
+.measurements-heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.measurement-grid { height: 100%; grid-template-rows: repeat(4, minmax(0, 1fr)); gap: 1px; }
+.measurement-card { grid-template-columns: minmax(165px, 1fr) minmax(80px, 3fr) minmax(88px, 1fr); gap: 10px; padding: 2px 8px; border-radius: 0; background: var(--ui-panel); }
+.measurement-name { grid-column: 1; grid-row: 1; font-size: 13px; }
+.measurement-name span { display: none; }
+.measurement-value { grid-column: 3; grid-row: 1; white-space: nowrap; font: bold 17px monospace; }
+.measurement-value small { font: normal 12px system-ui; color: var(--ui-dim); }
+.measurement-scale, .measurement-card:last-child .measurement-scale { display: block; grid-column: 2; grid-row: 1; position: relative; height: 11px; overflow: hidden; border-radius: 3px; background: #283640; }
+.measurement-scale::before { content: ''; position: absolute; z-index: 2; inset: 0; pointer-events: none; background: repeating-linear-gradient(90deg, transparent 0 calc(5% - 1px), #0b1117 calc(5% - 1px) 5%); }
+.measurement-scale.anode-zones { background: linear-gradient(90deg,#254c40 0 85%,#655329 85% 90%,#683437 90%); }
+.measurement-scale.screen-zones { background: linear-gradient(90deg,#254c40 0 68.75%,#655329 68.75% 87.5%,#683437 87.5%); }
+.measurement-scale.bipolar { background: linear-gradient(90deg,#273d48,#315b60 50%,#273d48); }
+.measurement-scale.power-scale { background: linear-gradient(90deg,#223b3a,#376c5d); }
+.measurement-scale i { position: absolute; inset: 0; clip-path: inset(0 100% 0 0); background: linear-gradient(90deg,#48b9a7,#72e4c2); }
+.anode-zones i { background: linear-gradient(90deg,#57e1bd 0 85%,#efbf70 85% 90%,#ff8277 90%); }
+.screen-zones i { background: linear-gradient(90deg,#57e1bd 0 68.75%,#efbf70 68.75% 87.5%,#ff8277 87.5%); }
+.measurement-scale.bipolar::after { z-index: 3; top: 0; height: 100%; width: 2px; background: #f2fff9; }
+.measurement-range, .measurement-card:last-child .measurement-range, .measurement-detail { display: none; }
+.page-tabs { margin: 8px 0 14px; }
+.settings-grid { display: grid; grid-template-columns: 1fr 1.14fr; gap: 14px; }
+.area-table, .area-tune { min-width: 0; }
+button { background: #202f3b; border-color: #364955; color: #dae6ec; }
+button:hover:enabled { border-color: var(--ui-accent); }
+b { color: inherit; }
+#bands button.current, .band button.active, #switch button.active, #control-mode button.active { background: var(--ui-accent); color: #092522; border-color: var(--ui-accent); }
+#bands button.shown { color: var(--ui-accent); border-color: var(--ui-accent); }
+#save { background: var(--ui-accent); color: #092522; border-color: var(--ui-accent); }
+#panel { border-color: var(--ui-line); }
+input[type=range], label.mode input { accent-color: var(--ui-accent); }
+@media (max-width: 800px) { .settings-grid { grid-template-columns: 1fr; } }
+@media (max-width: 520px) {
+  #amp .amp-title { font-size: 18px; }
+  #amp .head { gap: 7px; }
+  .measurements { height: 152px; }
+  .measurement-card { grid-template-columns: minmax(76px,.9fr) minmax(70px,2.2fr) minmax(76px,.9fr); gap: 6px; padding: 2px 5px; }
+  .measurement-name { font-size: 11px; }
+  .measurement-value { font-size: 14px; }
+  .measurement-value small { font-size: 10px; }
+  .measurement-scale { height: 10px; }
+}
+@media (max-width: 360px) { .measurements { height: 144px; } .measurement-card { grid-template-columns: 70px minmax(58px,1fr) 74px; gap: 5px; padding: 1px 3px; } .measurement-value { font-size: 13px; } }
+
+.power-scale-note { margin: 3px 0; color: var(--ui-dim); font-size: 11px; }
+
+.header-frequency { font: bold 22px monospace; white-space: nowrap; }
+@media (max-width: 520px) { .header-frequency { font-size: 16px; } #amp .head { flex-wrap: wrap; } }

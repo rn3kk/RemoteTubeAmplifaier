@@ -8,75 +8,69 @@
 </head>
 <body>
 <div class="layout" id="layout">
-<h1>Ламповый усилитель на базе УМ от Р-140</h1>
+
 <div class="area-amp">
   <div id="version" hidden>Файлы страницы и прошивка разных версий: обновите файлы страницы (сервис внизу) или прошивку.</div>
   <div id="amp">
-    <h2 class="amp-title">Управление усилителем</h2>
-    <div class="head">
+    <div class="head"><h1 class="amp-title">Р-140</h1>
+      <span class="header-frequency"><b id="tci-frequency">—</b> <span id="tci-unit">МГц</span></span><span class="chip" id="c-ptt">PTT</span>
       <button id="power">Включить</button>
       <span id="ampstate">-</span>
       <button id="resetprot" hidden>Сбросить защиту</button>
     </div>
     <div id="txallow">-</div>
-    <div class="chips">
+    <div id="ampnote"></div>
+    <details class="amp-details"><summary>Состояние усилителя</summary><div class="chips">
       <span class="chip" id="c-power">Питание</span>
       <span class="chip" id="c-soft">Плавный пуск</span>
       <span class="chip" id="c-psu">Анодный БП</span>
       <span class="chip" id="c-anode">Анодное 3000 В</span>
       <span class="chip" id="c-lf">Подстёжка НЧ</span>
-      <span class="chip" id="c-ptt">PTT</span>
       <span class="chip" id="c-prot">Защита</span>
       <span class="chip" id="c-cap">КПЕ</span>
       <span class="chip" id="c-vario">Вариометр</span>
       <span class="chip" id="c-switch">Переключатель</span>
     </div>
-    <div id="ampnote"></div>
   <div id="transceiver">
     <div class="title">SunSDR2 DX · RX1 / VFO A</div>
     <div class="chips">
       <span class="chip" id="tci-link">TCI: ожидание данных</span>
       <span class="chip" id="tci-running">Трансивер: состояние неизвестно</span>
     </div>
-    <div class="radio-values">Частота: <b id="tci-frequency">—</b> <span id="tci-unit">МГц</span>,
-      вид модуляции: <b id="tci-modulation">—</b></div>
+    <div class="radio-values">Вид модуляции: <b id="tci-modulation">—</b></div>
   </div>
   <div id="state">Частота ячейки: <b id="freq">-</b> кГц, КПЕ: <b id="cap">-</b>, вариометр: <b id="vario">-</b>, БМЗ: <b id="sw">-</b>
-    <span id="error"></span></div>
+    <span id="error"></span></div></details>
   </div>
+</div>
   <section class="measurements" aria-labelledby="measurements-title">
     <div class="measurements-heading"><div><h2 id="measurements-title">Измерения усилителя</h2><p>Токи лампы и выходная мощность</p></div><span class="measurements-badge" id="measurement-state">Нет данных</span></div>
     <div class="measurement-grid">
-      <article class="measurement-card"><div class="measurement-name">Анодный ток <span>IA</span></div><div class="measurement-value"><span id="measure-anode">—</span> <small>мА</small></div><div class="measurement-scale anode-zones" role="img" aria-label="До 850 мА допустимый ток, от 850 до 900 мА предупреждение, выше 900 мА защита"></div><div class="measurement-range"><span>0</span><span>1000 мА</span></div><div class="measurement-detail"><span class="zone-normal">до 850</span> · <span class="zone-warning">&gt;850–900</span> · <span class="zone-danger">защита &gt; 900 мА</span></div></article>
-      <article class="measurement-card"><div class="measurement-name">Ток второй сетки <span>IG2</span></div><div class="measurement-value"><span id="measure-screen">—</span> <small>мА</small></div><div class="measurement-scale screen-zones" role="img" aria-label="До 55 мА допустимый ток, от 55 до 70 мА предупреждение, от 70 мА защита"></div><div class="measurement-range"><span>0</span><span>80 мА</span></div><div class="measurement-detail"><span class="zone-normal">до 55</span> · <span class="zone-warning">&gt;55–&lt;70</span> · <span class="zone-danger">защита ≥ 70 мА</span><br>С вычетом холостого тока</div></article>
-      <article class="measurement-card"><div class="measurement-name">Ток первой сетки <span>IG1</span></div><div class="measurement-value"><span id="measure-grid">—</span> <small>мА</small></div><div class="measurement-scale bipolar" aria-hidden="true"></div><div class="measurement-range"><span>−1 мА</span><span>0</span><span>+1 мА</span></div><div class="measurement-detail">Измерение без защиты</div></article>
-      <article class="measurement-card"><div class="measurement-name">Выходная мощность <span>RF</span></div><div class="measurement-value"><span id="measure-power">—</span> <small>% шкалы</small></div><div class="measurement-scale" aria-hidden="true"></div><div class="measurement-range"><span>0</span><span>100 %</span></div><div class="measurement-detail">Шкала мощности ожидает калибровки</div></article>
+      <article class="measurement-card"><div class="measurement-name">Анодный ток <span>IA</span></div><div class="measurement-value"><span id="measure-anode">—</span> <small>мА</small></div><div class="measurement-scale anode-zones" role="img" aria-label="До 850 мА допустимый ток, от 850 до 900 мА предупреждение, выше 900 мА защита"><i id="bar-anode"></i></div><div class="measurement-range"><span>0</span><span>1000 мА</span></div><div class="measurement-detail"><span class="zone-normal">до 850</span> · <span class="zone-warning">&gt;850–900</span> · <span class="zone-danger">защита &gt; 900 мА</span></div></article>
+      <article class="measurement-card"><div class="measurement-name">Ток второй сетки <span>IG2</span></div><div class="measurement-value"><span id="measure-screen">—</span> <small>мА</small></div><div class="measurement-scale screen-zones" role="img" aria-label="До 55 мА допустимый ток, от 55 до 70 мА предупреждение, от 70 мА защита"><i id="bar-screen"></i></div><div class="measurement-range"><span>0</span><span>80 мА</span></div><div class="measurement-detail"><span class="zone-normal">до 55</span> · <span class="zone-warning">&gt;55–&lt;70</span> · <span class="zone-danger">защита ≥ 70 мА</span><br>С вычетом холостого тока</div></article>
+      <article class="measurement-card"><div class="measurement-name">Ток первой сетки <span>IG1</span></div><div class="measurement-value"><span id="measure-grid">—</span> <small>мА</small></div><div class="measurement-scale bipolar" aria-hidden="true"><i id="bar-grid"></i></div><div class="measurement-range"><span>−1 мА</span><span>0</span><span>+1 мА</span></div><div class="measurement-detail">Измерение без защиты</div></article>
+      <article class="measurement-card"><div class="measurement-name">Выходная мощность <span>RF</span></div><div class="measurement-value"><span id="measure-power">—</span> <small id="measure-power-unit">мкА</small></div><div class="measurement-scale power-scale" aria-hidden="true"><i id="bar-power"></i></div><div class="measurement-detail">Показание мощности ожидает калибровки</div></article>
     </div>
-    <div class="measurement-status"><div class="measurement-status-text"><strong id="measurement-protection">Защита INA3221 не настроена</strong><span id="measurement-reason">Состояние CRITICAL неизвестно</span></div><button type="button" id="measurement-reset" disabled>Сбросить защиту</button></div>
-    <div class="measurement-devices"><span id="measurement-ina3221">INA3221: нет данных</span><span id="measurement-ina226">INA226: нет данных</span></div>
-    <div class="actions">
-      <label><input type="checkbox" id="screen-calibration-no-rf"> Подтверждаю отсутствие входного ВЧ-сигнала</label>
-      <button type="button" id="screen-calibration-start">Калибровать ток покоя</button>
-      <button type="button" id="screen-calibration-cancel" disabled>Отменить</button>
-      <button type="button" id="screen-calibration-recover" hidden>Проверить сохранённый ток</button>
-      <span id="screen-calibration-status" role="status">Калибровка не запущена</span>
-    </div>
-    <details class="measurement-settings"><summary>Коррекция измерений</summary>
-      <p class="measurement-caption">Поправки прибавляются к измеренным значениям. Холостой ток второй сетки вычитается после поправки; пустое поле означает, что он не задан.</p>
-      <form id="measurement-form">
-        <div class="measurement-fields">
-          <label>Анод, мА<input id="offset-anode" type="number" step="any" required></label>
-          <label>Вторая сетка, мА<input id="offset-screen" type="number" step="any" required></label>
-          <label>Первая сетка, мА<input id="offset-grid" type="number" step="any" required></label>
-          <label>Указатель мощности, мкА<input id="offset-power" type="number" step="any" required></label>
-          <label>Холостой ток второй сетки, мА<input id="screen-idle" type="number" min="0" step="any"></label>
-        </div>
-        <div class="actions"><button type="submit" id="measurement-save" disabled>Сохранить поправки</button><span id="measurement-calibration-state" role="status">Нет данных</span></div>
-      </form>
-    </details>
-    <p class="measurement-caption">Внешняя аппаратная защёлка CRITICAL не подключена. Отображение и программная реакция требуют проверки на стенде.</p>
-  </section>
+</section>
+<p class="power-scale-note" id="measure-power-calibration">Коэффициент мощности не задан</p>
 
+<nav class="page-tabs" aria-label="Разделы усилителя">
+  <button type="button" class="page-tab active" id="page-tab-work" data-tab="work" aria-selected="true">Работа</button>
+  <button type="button" class="page-tab" id="page-tab-settings" data-tab="settings" aria-selected="false">Настройка</button>
+  <button type="button" class="page-tab" id="page-tab-service" data-tab="service" aria-selected="false">Сервис</button>
+  <button type="button" class="page-tab" id="page-tab-diagnostics" data-tab="diagnostics" aria-selected="false">Диагностика</button>
+  <button type="button" class="page-tab" id="page-tab-logs" data-tab="logs" aria-selected="false">Журнал</button>
+</nav>
+<section class="tab-panel" id="tab-work" data-panel="work">
+<p class="work-status">Состояние усилителя и измерения отображаются выше.</p>
+
+</section>
+<section class="tab-panel" id="tab-settings" data-panel="settings" hidden>
+<div class="settings-grid">
+<div class="area-table">
+  <div id="bands"></div>
+  <div id="table"></div>
+  <div class="legend">Зелёная полоска - частота настроена и сохранена.</div>
 </div>
 <div class="area-tune">
   <div id="control-mode">
@@ -118,11 +112,10 @@
     </div>
   </div>
 </div>
-<div class="area-table">
-  <div id="bands"></div>
-  <div id="table"></div>
-  <div class="legend">Зелёная полоска - частота настроена и сохранена.</div>
+
 </div>
+</section>
+<section class="tab-panel" id="tab-service" data-panel="service" hidden>
 <div class="area-extra">
   <div class="actions" id="files" hidden>
     Таблица настроек:
@@ -130,7 +123,17 @@
     <button id="import">Загрузить</button>
     <input type="file" id="importfile" accept=".csv,text/csv,text/plain" hidden>
   </div>
-  <button type="button" id="open-logs" class="open-logs">Открыть журнал</button>
+  <section class="power-calibration" aria-labelledby="power-calibration-title">
+    <h2 id="power-calibration-title">Калибровка мощности</h2>
+    <p>Введите известное показание прибора в мкА и соответствующую ему мощность в ваттах.</p>
+    <div class="power-calibration-current">Текущее показание: <b id="power-raw-current">—</b> мкА</div>
+    <form id="power-calibration-form">
+      <label>Показание прибора, мкА<input id="power-reference-ua" name="referenceUa" type="number" min="0.001" step="any" required></label>
+      <label>Известная мощность, Вт<input id="power-reference-w" name="referenceW" type="number" min="0.001" step="any" required></label>
+      <button type="submit" id="power-calibration-save">Сохранить соответствие</button>
+      <span id="power-calibration-message" role="status"></span>
+    </form>
+  </section>
   <details id="service">
     <summary>Сервис: ID сервоприводов</summary>
     <div class="hint">Прошивка управляет КПЕ по ID 1, вариометром по ID 2. С завода у приводов ID 1:
@@ -155,6 +158,35 @@
     <div id="servicemsg"></div>
   </details>
 </div>
+</section>
+<section class="tab-panel" id="tab-diagnostics" data-panel="diagnostics" hidden>
+  <div class="diagnostics-card"><h2>Измерительные датчики и защита</h2>
+    <div class="measurement-status"><div class="measurement-status-text"><strong id="measurement-protection">Защита INA3221 не настроена</strong><span id="measurement-reason">Состояние CRITICAL неизвестно</span></div><button type="button" id="measurement-reset" disabled>Сбросить защиту</button></div>
+    <div class="measurement-devices"><span id="measurement-ina3221">INA3221: нет данных</span><span id="measurement-ina226">INA226: нет данных</span></div>
+    <div class="actions">
+      <label><input type="checkbox" id="screen-calibration-no-rf"> Подтверждаю отсутствие входного ВЧ-сигнала</label>
+      <button type="button" id="screen-calibration-start">Калибровать ток покоя</button>
+      <button type="button" id="screen-calibration-cancel" disabled>Отменить</button>
+      <button type="button" id="screen-calibration-recover" hidden>Проверить сохранённый ток</button>
+      <span id="screen-calibration-status" role="status">Калибровка не запущена</span>
+    </div>
+    <details class="measurement-settings"><summary>Коррекция измерений</summary>
+      <p class="measurement-caption">Поправки прибавляются к измеренным значениям. Холостой ток второй сетки вычитается после поправки; пустое поле означает, что он не задан.</p>
+      <form id="measurement-form">
+        <div class="measurement-fields">
+          <label>Анод, мА<input id="offset-anode" type="number" step="any" required></label>
+          <label>Вторая сетка, мА<input id="offset-screen" type="number" step="any" required></label>
+          <label>Первая сетка, мА<input id="offset-grid" type="number" step="any" required></label>
+          <label>Указатель мощности, мкА<input id="offset-power" type="number" step="any" required></label>
+          <label>Холостой ток второй сетки, мА<input id="screen-idle" type="number" min="0" step="any"></label>
+        </div>
+        <div class="actions"><button type="submit" id="measurement-save" disabled>Сохранить поправки</button><span id="measurement-calibration-state" role="status">Нет данных</span></div>
+      </form>
+    </details>
+    <p class="measurement-caption">Внешняя аппаратная защёлка CRITICAL не подключена. Отображение и программная реакция требуют проверки на стенде.</p>
+  </div>
+</section>
+
 </div>
 <dialog id="log-panel" hidden aria-labelledby="log-title">
   <div class="log-heading"><h2 id="log-title">Журнал контроллера</h2><button type="button" id="close-logs" aria-label="Закрыть журнал">Закрыть</button></div>
