@@ -207,6 +207,23 @@ async function testControl() {
   vm.runInContext('showState(controlState)', context);
   assert.equal(vm.runInContext('canEditCell()', context), false);
   assert(element('control-note').textContent.includes('подтверждение 7125'));
+  assert.match(element('unsaved').textContent, /подтверждение 7125/);
+  assert.equal(element('save').disabled, true);
+  const cell = {...context.controlState, radioPending: 0, capMoving: true};
+  context.showState(cell);
+  assert.match(element('unsaved').textContent, /окончания перестройки/);
+  context.showState({...cell, control: 'manual', freq: 0});
+  assert.match(element('unsaved').textContent, /частотную ячейку/);
+  const manual = {...cell, control: 'manual', capMoving: false, canEdit: true, sw: 0, servoSwitch: 0};
+  context.showState(manual);
+  assert.equal(element('save').disabled, true);
+  assert.equal(element('unsaved').textContent, 'Выберите положение БМЗ');
+  context.showState({...manual, sw: 2});
+  assert.equal(element('save').disabled, false);
+  assert.doesNotMatch(element('unsaved').textContent, /БМЗ/);
+  context.showState({...manual, servoSwitch: -1});
+  assert.equal(element('save').disabled, false);
+  context.showState(context.controlState);
 
   context.fetch = async function (url) {
     assert.equal(url, '/api/control?mode=manual');

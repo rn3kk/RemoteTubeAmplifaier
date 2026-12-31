@@ -83,6 +83,7 @@ function showControl(s) {
     if (s.radioPending) note += ' Ожидается подтверждение ' + s.radioPending + ' кГц.';
     if (s.radioFailed) note += ' Частота не подтверждена. Повторите выбор ячейки в режиме настройки.';
   }
+  if (supported && !s.tuning) note += ' Для сохранения ячейки включите режим настройки.';
   $('control-note').textContent = note;
 }
 
@@ -117,6 +118,25 @@ function canSelectCell() {
 
 function canEditCell() {
   return controllerAvailable && state && (typeof state.canEdit === 'boolean' ? state.canEdit : canTune());
+}
+
+function saveBlockReason(s) {
+  if (!controllerAvailable || !s) return 'Нет связи с контроллером';
+  if (!s.tuning) return 'Включите режим настройки';
+  if (s.amp === 'off') return 'Включите усилитель';
+  if (s.amp !== 'ready') return 'Дождитесь готовности усилителя';
+  if (s.control === 'auto' && !canEditCell()) {
+    if (s.radioFailed) return 'Частота не подтверждена. Повторите выбор ячейки';
+    if (s.radioPending) return 'Ожидается подтверждение ' + s.radioPending + ' кГц';
+    if (!s.tci || s.tci.link !== 'connected') return 'Нет связи с TCI';
+    if (s.tci.running === false) return 'Включите трансивер';
+    if (s.capMoving || s.varioMoving) return 'Дождитесь окончания перестройки';
+    return 'Ожидается выбор ячейки по TCI';
+  }
+  if (!(s.freq > 0)) return 'Выберите частотную ячейку';
+  if (!canEditCell()) return 'Контроллер не разрешил редактирование ячейки';
+  if (!s.sw && s.servoSwitch >= 0) return 'Выберите положение БМЗ';
+  return '';
 }
 
 function showLogging(s) {
@@ -191,6 +211,8 @@ function post(url) {
 }
 
 function showOfflineState() {
+  $('save').disabled = true;
+  $('unsaved').textContent = saveBlockReason(null);
   $('ampstate').textContent = 'Нет связи';
   $('ampnote').textContent = 'Состояние усилителя недоступно';
   $('power').hidden = false;
@@ -683,12 +705,14 @@ function showState(s) {
     (s.control === 'auto' && !canEditCell());
   for (const el of $('swcalib').querySelectorAll('button, input'))
     el.disabled = s.servoSwitch < 0 || switchControlLocked;
-  $('save').disabled = !ready || !canEditCell() || (!s.sw && s.servoSwitch >= 0);
+  const saveReason = saveBlockReason(s);
+  $('save').disabled = Boolean(saveReason);
   $('reset').disabled = !ready || !canEditCell() || !s.saved;
   $('lf').checked = !!s.lf;
   const changed = ready && (s.cap !== s.pcap || s.vario !== s.pvario || s.sw !== s.psw ||
     (s.lf ? 1 : 0) !== (s.plf || 0));
-  $('unsaved').textContent = !ready ? '' : !s.saved ? 'точка не настроена' : changed ? 'положение не сохранено' : 'сохранено';
+  const saveStatus = !s.saved ? 'точка не настроена' : changed ? 'положение не сохранено' : 'сохранено';
+  $('unsaved').textContent = saveReason || saveStatus;
 
   // пока пользователь крутит ручки, не перебиваем их значениями с контроллера
   if (ready && !dirty && !sending && Date.now() - lastInput > 1500) {

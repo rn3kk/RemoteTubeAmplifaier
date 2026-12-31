@@ -31,6 +31,8 @@ async function main(){
   assert.equal(requests.filter(r=>r.url==='/api/table').length,1);
   assert.equal(el('power').disabled,true);
   assert.equal(el('ampstate').textContent,'Нет связи');
+  assert.equal(el('save').disabled, true);
+  assert.equal(el('unsaved').textContent, 'Нет связи с контроллером');
   assert.equal(el('c-ptt').textContent,'PTT?');
   assert.equal(el('c-anode').textContent,'Анодное 3000 В: нет данных');
   assert.equal(el('txallow').textContent,'PTT: нет данных');
@@ -76,6 +78,8 @@ async function main(){
   online=false; intervals.find(i=>i.fn===refresh).fn(); await settle();
   assert.equal(el('power').disabled,true);
   assert.equal(el('ampstate').textContent,'Нет связи');
+  assert.equal(el('save').disabled, true);
+  assert.equal(el('unsaved').textContent, 'Нет связи с контроллером');
   assert.equal(el('c-ptt').textContent,'PTT?');
   await assert.rejects(vm.runInContext("post('/api/power')",context),TypeError);
   assert.equal(requests.filter(r=>r.options && r.options.method==='POST').length,0);

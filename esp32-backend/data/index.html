@@ -89,9 +89,9 @@
     </div>
     <label class="mode"><input type="checkbox" id="lf"> Подстёжка для НЧ</label>
     <div class="actions">
-      <button id="save">Сохранить</button>
+      <button id="save" aria-describedby="unsaved" disabled>Сохранить</button>
       <button id="reset">Сбросить точку</button>
-      <span id="unsaved"></span>
+      <span id="unsaved" role="status"></span>
     </div>
   </div>
   <div id="control-mode">
