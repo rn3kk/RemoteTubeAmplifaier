@@ -17,6 +17,7 @@
 #include "ControlLogic.h"
 #include "SwitchLogic.h"
 #include "Measurements.h"
+#include "ProtectionPeaks.h"
 #include "PttCooling.h"
 #include "ScreenCalibration.h"
 #include "CheckedPreferences.h"
@@ -259,6 +260,8 @@ bool lfSwitching = false;        // переключение подстёжки,
 bool protectionLatched = false;  // защита сработала, PTT запрещён до сброса с веб-страницы
 uint16_t criticalCauses = 0;
 bool criticalUnknown = false;
+ProtectionPeaks protectionPeaks;
+volatile uint64_t firstTripUs = 0;
 volatile uint8_t protectionIsrReasons = 0;
 volatile uint8_t pendingProtectionIsrReasons = 0;
 volatile uint32_t protectionGeneration = 0;
@@ -759,6 +762,7 @@ void IRAM_ATTR criticalProtectionISR(void *) {
   GPIO.out_w1ts = BIT(RELAY_PTT_AVAILABLE_PIN);
   GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
   releasePttCommand();
+  if (!protectionIsrReasons) firstTripUs = esp_timer_get_time();
   protectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
   pendingProtectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
   ++protectionGeneration;
@@ -770,6 +774,7 @@ void IRAM_ATTR externalProtectionISR(void *) {
   GPIO.out_w1ts = BIT(RELAY_PTT_AVAILABLE_PIN);
   GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
   releasePttCommand();
+  if (!protectionIsrReasons) firstTripUs = esp_timer_get_time();
   protectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
   pendingProtectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
   ++protectionGeneration;
@@ -1856,6 +1861,46 @@ String powerWattsNumber(const MeasurementValue &value, uint32_t now) {
   return powerNumber(watts);
 }
 
+void freezeProtectionPeaks() {
+  if (!protectionLatched || protectionPeaks.frozen()) return;
+  portENTER_CRITICAL(&protectionMux);
+  const uint64_t tripUs = firstTripUs;
+  portEXIT_CRITICAL(&protectionMux);
+  // A polled alarm without an interrupt uses the time it was detected.
+  protectionPeaks.freeze(tripUs ? tripUs : esp_timer_get_time(), powerScale);
+}
+
+void pollProtectionMeters() {
+  const uint32_t now = millis();
+  if (!measurements.update(now) || protectionPeaks.frozen()) return;
+  // Stamp completion, not the start of a potentially blocking I2C transfer.
+  const uint64_t atUs = esp_timer_get_time();
+  const MeasurementValue a = measurements.anode();
+  const MeasurementValue s = measurements.screenRaw();
+  const MeasurementValue g = measurements.grid();
+  const MeasurementValue p = measurements.powerMicroamps();
+  if (a.valid && a.sampledAt == now)
+    protectionPeaks.record(atUs, ProtectionPeaks::Anode, a.value + measurementCalibration.anodeOffset);
+  if (s.valid && s.sampledAt == now && measurementCalibration.idleValid)
+    protectionPeaks.record(atUs, ProtectionPeaks::Screen,
+                           s.value + measurementCalibration.screenOffset - measurementCalibration.screenIdle);
+  if (g.valid && g.sampledAt == now)
+    protectionPeaks.record(atUs, ProtectionPeaks::Grid, g.value + measurementCalibration.gridOffset);
+  if (p.valid && p.sampledAt == now)
+    protectionPeaks.record(atUs, ProtectionPeaks::Power, p.value + measurementCalibration.powerOffset);
+}
+
+String protectionPeaksJson() {
+  if (!protectionLatched) return "null";
+  freezeProtectionPeaks();
+  return String("{\"windowMs\":") + String(ProtectionPeaks::windowMs) +
+      ",\"anodeMa\":" + powerNumber(protectionPeaks.value(ProtectionPeaks::Anode)) +
+      ",\"screenMa\":" + powerNumber(protectionPeaks.value(ProtectionPeaks::Screen)) +
+      ",\"gridMa\":" + powerNumber(protectionPeaks.value(ProtectionPeaks::Grid)) +
+      ",\"powerUa\":" + powerNumber(protectionPeaks.value(ProtectionPeaks::Power)) +
+      ",\"powerW\":" + powerNumber(protectionPeaks.watts()) + "}";
+}
+
 // pcap/pvario/psw - положения из таблицы для текущей частоты
 void sendState() {
   const Point *p = findPoint(currentFreqKhz);
@@ -1933,6 +1978,7 @@ void sendState() {
           ",\"anodeLimitSet\":" + jsonBool(measurements.anodeLimitReady()) +
           ",\"screenLimitSet\":" + jsonBool(measurements.screenLimitReady()) +
           ",\"criticalStatus\":\"" + measurements.criticalStatus() + "\"" +
+          ",\"peaks\":" + protectionPeaksJson() +
           ",\"criticalCauses\":" + String(criticalCauses) +
           ",\"criticalUnknown\":" + jsonBool(criticalUnknown) +
           ",\"anodeOffset\":" + String(measurementCalibration.anodeOffset, 3) +
@@ -2480,6 +2526,7 @@ void handleProtectionReset() {
   }
   protectionLatched = false;
   protectionIsrReasons = 0;
+  firstTripUs = 0;
   criticalCauses = 0;
   criticalUnknown = false;
   portEXIT_CRITICAL(&protectionMux);
@@ -2504,6 +2551,7 @@ void handleProtectionReset() {
     sendError(409, "новое событие защиты во время сброса");
     return;
   }
+  protectionPeaks.clear();
   appLogPrintf("amp: protection reset");
   sendState();
 }
@@ -2780,9 +2828,11 @@ void setup() {
 void loop() {
   updatePttCooling();
   updateCriticalProtection();
-  measurements.update(millis());
+  freezeProtectionPeaks();
+  pollProtectionMeters();
   updateScreenCalibration();
   updateCriticalProtection();
+  freezeProtectionPeaks();
   updateAutomaticControl();
   updateAmp();
   pollServos();

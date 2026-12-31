@@ -20,7 +20,6 @@ let sending = false;
 let remainUntil = 0;    // момент окончания текущего этапа включения
 let tciFormDirty = false;
 let tciSaving = false;
-let logTabOpen = false;
 let logsLoading = false;
 let loggingSaving = false;
 let measurementDirty = false;
@@ -29,7 +28,6 @@ let controlSaving = false;
 let targetFrequency = 0;
 let controllerAvailable = false;
 let selectedPage = 'work';
-let previousPage = 'work';
 let powerCalibrationDirty = false;
 let powerCalibrationSaving = false;
 let tableLoaded = false;
@@ -40,32 +38,19 @@ const $ = id => document.getElementById(id);
 
 const PAGE_NAMES = ['work', 'settings', 'service', 'diagnostics', 'logs', 'help'];
 
-function setPageSelection(name) {
+function selectPageTab(name) {
   selectedPage = name;
   for (const page of PAGE_NAMES) {
     const tab = $('page-tab-' + page);
     tab.classList.toggle('active', page === name);
     tab.setAttribute('aria-selected', String(page === name));
-    if (page !== 'logs') $('tab-' + page).hidden = page !== name;
+    $('tab-' + page).hidden = page !== name;
   }
-}
-
-function selectPageTab(name) {
-  if (name === 'logs') {
-    if (selectedPage !== 'logs') previousPage = selectedPage;
-    setPageSelection('logs');
-    openLogs();
-    return;
-  }
-  setPageSelection(name);
+  if (name === 'logs') refreshLogs();
 }
 
 function handlePageTab(event) {
   selectPageTab(event.currentTarget.getAttribute('data-tab'));
-}
-
-function restorePageTab() {
-  selectPageTab(previousPage);
 }
 
 for (const page of PAGE_NAMES) $('page-tab-' + page).addEventListener('click', handlePageTab);
@@ -74,7 +59,7 @@ function setConnectionAvailable(available) {
   controllerAvailable = available;
   const controls = document.querySelectorAll('button, input, select');
   for (const control of controls) {
-    if (control.id === 'map-zoom' || control.id === 'close-logs' || control.getAttribute('data-tab') !== null) continue;
+    if (control.id === 'map-zoom' || control.getAttribute('data-tab') !== null) continue;
     control.disabled = !available;
   }
   if (available && powerCalibrationSaving) $('power-calibration-save').disabled = true;
@@ -141,28 +126,14 @@ function showLogging(s) {
   if (!supported) $('log-message').textContent = 'Для журнала обновите прошивку и файлы страницы.';
 }
 
-function selectLogTab(open) {
-  const dialog = $("log-panel");
-  if (logTabOpen === open) return;
-  logTabOpen = open;
-  if (open) {
-    dialog.hidden = false;
-    if (typeof dialog.showModal === "function") dialog.showModal();
-    refreshLogs();
-  } else {
-    if (typeof dialog.close === "function") dialog.close();
-    dialog.hidden = true;
-  }
-}
-
 async function refreshLogs() {
-  if (!logTabOpen || logsLoading) return;
+  if (selectedPage !== 'logs' || logsLoading) return;
   logsLoading = true;
   try {
     const response = await fetch('/api/logs', {cache: 'no-store'});
     if (!response.ok) throw new Error('Не удалось получить журнал: ' + response.status);
     const text = await response.text();
-    if (logTabOpen) {
+    if (selectedPage === 'logs') {
       const output = $('log-output');
       const atBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 30;
       if (output.textContent !== text) {
@@ -172,7 +143,7 @@ async function refreshLogs() {
       if (!loggingSaving) $('log-message').textContent = text ? '' : 'Журнал пуст. Включите запись логов.';
     }
   } catch (error) {
-    if (logTabOpen && !loggingSaving)
+    if (selectedPage === 'logs' && !loggingSaving)
       $('log-message').textContent = error instanceof TypeError ? 'Нет связи с контроллером.' : error.message;
   } finally {
     logsLoading = false;
@@ -200,11 +171,6 @@ async function saveLogging() {
   }
 }
 
-function openLogs() { selectLogTab(true); }
-function closeLogs() { selectLogTab(false); restorePageTab(); }
-function cancelLogs(event) { event.preventDefault(); closeLogs(); }
-$("close-logs").addEventListener("click", closeLogs);
-$("log-panel").addEventListener("cancel", cancelLogs);
 $('logging').addEventListener('change', saveLogging);
 setInterval(refreshLogs, 1000);
 
@@ -236,13 +202,11 @@ function showOfflineState() {
   chip('c-psu', '', 'Анодный БП: нет данных');
   chip('c-anode', '', 'Анодное 3000 В: нет данных');
   chip('c-lf', '', 'Подстёжка НЧ: нет данных');
-  chip('c-ptt', '', 'Реле PTT: нет данных');
+  showPtt(null);
   chip('c-prot', '', 'Защита: нет данных');
   chip('c-cap', '', 'КПЕ: нет данных');
   chip('c-vario', '', 'Вариометр: нет данных');
   chip('c-switch', '', 'Переключатель: нет данных');
-  $('txallow').className = '';
-  $('txallow').textContent = 'PTT: нет данных';
   $('control-auto').classList.toggle('active', false);
   $('control-manual').classList.toggle('active', false);
   $('control-auto').setAttribute('aria-pressed', 'false');
@@ -414,6 +378,20 @@ function servoChipText(position, moving, failed) {
   return position < 0 ? 'нет связи' : moving ? 'перестройка' : failed ? 'не встал' : position;
 }
 
+function showPtt(s) {
+  const active = s && s.pttOutput;
+  const allowed = s && s.pttAllowed;
+  const permission = !s ? 'PTT: нет данных' : allowed ? 'PTT разрешён' :
+    'PTT запрещён: ' + (s.pttReason || 'причина неизвестна');
+  const relay = 'Реле 6: ' + (!s ? 'нет данных' : active ? 'вкл' : 'выкл');
+  const detail = active ? 'TX · реле 6 включено. ' + permission : permission;
+  chip('c-ptt', active ? 'bad' : allowed ? 'on' : '', !s ? 'PTT?' : active ? 'TX' : 'PTT');
+  $('c-ptt').setAttribute('aria-label', detail);
+  $('ptt-info-text').textContent = detail;
+  $('txallow').textContent = permission;
+  $('ptt-relay').textContent = relay;
+}
+
 function showAmp(s) {
   remainUntil = Date.now() + s.remain * 1000;
   $('power').hidden = s.amp === 'cooling';
@@ -422,10 +400,8 @@ function showAmp(s) {
   chip('c-psu', s.anodePsu ? 'on' : '', 'Анодный БП: ' + (s.anodePsu ? 'вкл' : 'выкл'));
   chip('c-anode', s.anode ? 'on' : '', 'Анодное 3000 В: ' + (s.anode ? 'вкл' : 'выкл'));
   chip('c-lf', s.lf ? 'on' : '', 'Подстёжка НЧ: ' + (s.lf ? 'вкл' : 'выкл'));
-  chip('c-ptt', s.pttOutput ? 'on' : '', 'Реле PTT: ' + (s.pttOutput ? 'вкл' : 'выкл'));
+  showPtt(s);
   chip('c-prot', s.protectLatched || s.protect ? 'bad' : 'on', 'Защита: ' + (s.protectLatched ? 'сработала' : s.protect ? 'сигнал' : 'норма'));
-  $('txallow').className = s.pttAllowed ? 'ok' : '';
-  $('txallow').textContent = s.pttAllowed ? 'PTT разрешён' : 'PTT запрещён: ' + s.pttReason;
   chip('c-cap', servoChipClass(s.servoCap, s.capMoving, s.capFailed), 'КПЕ: ' + servoChipText(s.servoCap, s.capMoving, s.capFailed));
   let swText, swClass;
   if (s.swHomeSearch) {
@@ -507,31 +483,40 @@ function showMeasurements(m) {
   const number = function (value, places) {
     return typeof value === "number" && Number.isFinite(value) ? value.toFixed(places) : "—";
   };
-  $("measure-anode").textContent = number(m && m.anodeMa, 1);
-  $("measure-grid").textContent = number(m && m.gridMa, 3);
-  $("measure-screen").textContent = number(m && m.screenMa, 1);
-  const powerUa = m && m.powerUa;
-  const powerW = m && m.powerW;
+  const frozen = !!(controllerAvailable && state && state.protectLatched);
+  const display = frozen ? m && m.peaks : m;
+  const banner = $("trip-peaks");
+  banner.hidden = !frozen;
+  banner.textContent = !frozen ? "" : display ? "Защита · пики за " + display.windowMs + " мс до аварии" :
+    "Защита · снимок недоступен";
+  $("measure-anode").textContent = number(display && display.anodeMa, 1);
+  $("measure-grid").textContent = number(display && display.gridMa, 3);
+  $("measure-screen").textContent = number(display && display.screenMa, 1);
+  const powerUa = display && display.powerUa;
+  const powerW = display && display.powerW;
   const powerScale = m && m.powerScale;
-  const calibratedPower = typeof powerScale === "number" && Number.isFinite(powerScale) && powerScale > 0;
+  const scaleReady = Number.isFinite(powerScale) && powerScale > 0;
+  const calibratedPower = frozen ? Number.isFinite(powerW) : scaleReady;
   const powerAvailable = typeof powerW === "number" && Number.isFinite(powerW);
-  setMeter("bar-anode", m && m.anodeMa, 0, 1000, false);
-  setMeter("bar-screen", m && m.screenMa, 0, 80, false);
-  setMeter("bar-grid", m && m.gridMa, -1, 1, true);
+  setMeter("bar-anode", display && display.anodeMa, 0, 1000, false);
+  setMeter("bar-screen", display && display.screenMa, 0, 80, false);
+  setMeter("bar-grid", display && display.gridMa, -1, 1, true);
   setMeter("bar-power", calibratedPower ? powerW : null, 0, 1500, false);
   $("measure-power").textContent = calibratedPower ? (powerAvailable ? number(powerW, 1) : "Нет данных") : number(powerUa, 1);
   $("measure-power-unit").textContent = calibratedPower ? "Вт" : "мкА";
-  const powerScaleText = calibratedPower ? Number(powerScale.toPrecision(6)).toString() : "";
-  $("measure-power-calibration").textContent = calibratedPower
-    ? powerAvailable ? "Коэффициент " + powerScaleText + " Вт/мкА" : "Коэффициент " + powerScaleText + " Вт/мкА; мощность недоступна"
+  const powerScaleText = scaleReady ? Number(powerScale.toPrecision(6)).toString() : "";
+  $("measure-power-calibration").textContent = scaleReady
+    ? Number.isFinite(m.powerW) ? "Коэффициент " + powerScaleText + " Вт/мкА" : "Коэффициент " + powerScaleText + " Вт/мкА; мощность недоступна"
     : "Коэффициент мощности не задан";
-  $("power-raw-current").textContent = number(powerUa, 1);
+  $("power-raw-current").textContent = number(m && m.powerUa, 1);
   const status = known && m.ina226 === "ok" && m.ina3221 === "ok";
   $("measurement-state").textContent = !known ? "Датчики не настроены" : status ? "Датчики отвечают" : "Ошибка датчика";
   $("measurement-ina226").textContent = "INA226: " + (m ? SENSOR_STATUS[m.ina226] || m.ina226 : "нет данных");
   $("measurement-ina3221").textContent = "INA3221: " + (m ? SENSOR_STATUS[m.ina3221] || m.ina3221 : "нет данных");
   const causes = m ? m.criticalCauses : 0;
   const messages = [];
+  if (causes & 0x8000) messages.push("штатная защита усилителя (GPIO43)");
+  if (causes & 0x4000) messages.push("CRITICAL INA3221 (GPIO16)");
   if (causes & 0x200) messages.push("анод");
   if (causes & 0x100) messages.push("вторая сетка");
   if (causes & 0x80) messages.push("канал мощности");
@@ -540,7 +525,9 @@ function showMeasurements(m) {
     state && state.protectLatched ? "Защита сработала" :
     !m || !m.anodeLimitSet ? "Порог INA3221 не настроен" :
     m.screenLimitSet ? "Пороги INA3221 заданы" : "Порог второй сетки не задан";
-  $("measurement-reason").textContent = !m ? "Нет связи: измерения недоступны" : messages.length ? "Причина: " + messages.join(", ") :
+  $("measurement-reason").textContent = !m ? "Нет связи: измерения недоступны" : messages.length ?
+    (messages.length === 1 ? "Причина: " : "Причины: ") + messages.join(", ") :
+    state && state.protectLatched ? "Причина не определена" :
     "Линия CRITICAL и внешняя защёлка не проверены";
   $("measurement-reset").disabled = !controllerAvailable || !state || !state.protectLatched;
   const calRunning = m && m.calibrationState >= 1 && m.calibrationState <= 3;

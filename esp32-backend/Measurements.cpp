@@ -1,8 +1,8 @@
 #include "Measurements.h"
+#include "ProtectionPeaks.h"
 #include <math.h>
 
 namespace {
-constexpr uint32_t PollIntervalMs = 50;
 constexpr uint32_t WireTimeoutMs = 10;
 
 bool polarityValid(int value) { return value == 1 || value == -1; }
@@ -344,8 +344,8 @@ void Measurements::poll3221(uint32_t now, int channel, float shunt, int polarity
   status3221_ = "ok";
 }
 
-void Measurements::update(uint32_t now) {
-  if (!configured_ || now - lastPoll_ < PollIntervalMs) return;
+bool Measurements::update(uint32_t now) {
+  if (!configured_ || now - lastPoll_ < ProtectionPeaks::pollMs) return false;
   lastPoll_ = now;
   switch (step_) {
     case 0: poll226(now); break;
@@ -357,4 +357,5 @@ void Measurements::update(uint32_t now) {
       break;
   }
   step_ = (step_ + 1) % 4;
+  return true;
 }

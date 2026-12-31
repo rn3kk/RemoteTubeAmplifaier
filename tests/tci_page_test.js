@@ -33,8 +33,9 @@ function element(id) {
   }
   return elements.get(id);
 }
+element('page-tab-logs').setAttribute('data-tab', 'logs');
 const context = vm.createContext({
-  document: {getElementById: element, createElement() { return new Element(); }, querySelectorAll() { return [element('close-logs'), element('power')]; }},
+  document: {getElementById: element, createElement() { return new Element(); }, querySelectorAll() { return [element('page-tab-logs'), element('power')]; }},
   window: {addEventListener() {}}, navigator: {}, location: {},
   setInterval() { return 1; }, clearInterval() {},
   fetch() { return new Promise(function () {}); },
@@ -123,10 +124,10 @@ async function testLogs() {
   };
   await vm.runInContext('refreshLogs()', context);
   assert.equal(requests, 0, 'Do not fetch logs while controls are displayed');
-  vm.runInContext('selectLogTab(true)', context);
+  context.selectPageTab('logs');
   await new Promise(setImmediate);
   assert.equal(requests, 1);
-  assert.equal(element('log-panel').hidden, false);
+  assert.equal(element('tab-logs').hidden, false);
   assert.equal(element('log-output').textContent, '[0:00:00.001] boot\n');
 
   context.fetch = async function (url) {
@@ -159,8 +160,17 @@ async function testLogs() {
   assert.equal(element('logging').checked, false);
   assert.equal(element('logging').disabled, false);
   assert.equal(element('log-output').textContent, 'logging disabled\n');
-  vm.runInContext('selectLogTab(false)', context);
-  assert.equal(element('log-panel').hidden, true);
+  assert.equal(element('tab-work').hidden, true);
+  assert.equal(element('page-tab-logs')['aria-selected'], 'true');
+  context.selectPageTab('diagnostics');
+  assert.equal(element('tab-diagnostics').hidden, false);
+  assert.equal(element('page-tab-logs')['aria-selected'], 'false');
+  context.fetch = async function () { ++requests; };
+  await context.refreshLogs();
+  assert.equal(requests, 1, 'Stop polling after leaving logs');
+  assert(html.includes('id="tab-logs" data-panel="logs"'));
+  assert(!html.includes('id="close-logs"'));
+  assert.equal(element('tab-logs').hidden, true);
   assert(html.includes('href="/api/logs/download"'));
   console.log('Log page tests passed');
 }
@@ -173,6 +183,8 @@ async function testControl() {
   assert.equal(vm.runInContext('canSelectCell()', context), false);
   assert.equal(vm.runInContext('canEditCell()', context), false);
   assert.equal(element('txallow').textContent, 'PTT запрещён: перестройка');
+  assert.equal(element('ptt-info-text').textContent, element('txallow').textContent);
+  assert.equal(element('c-ptt').className, 'chip');
   assert.equal(element('control-auto')['aria-pressed'], 'true');
   assert(element('control-note').textContent.includes('7125'));
   context.controlState.tuning = true;
@@ -185,6 +197,8 @@ async function testControl() {
   assert.equal(vm.runInContext('canSelectCell()', context), true);
   assert.equal(vm.runInContext('canEditCell()', context), true);
   assert.equal(element('txallow').textContent, 'PTT разрешён');
+  assert.equal(element('c-ptt').className, 'chip on');
+  assert.equal(element('c-ptt').textContent, 'PTT');
   assert.equal(element('lf').checked, true);
   assert.equal(element('unsaved').textContent, 'положение не сохранено');
   assert(element('control-note').textContent.includes('Нажатие на ячейку'));
@@ -223,7 +237,7 @@ function testPowerDisplay() {
   assert.equal(element('measure-power').textContent, 'Нет данных');
   assert.equal(element('measure-power-unit').textContent, 'Вт');
   vm.runInContext('setConnectionAvailable(false)', context);
-  assert.equal(element('close-logs').disabled, false, 'Keep the local log close button available offline');
+  assert.equal(element('page-tab-logs').disabled, false, 'Keep the log tab available offline');
   assert.equal(element('power').disabled, true, 'Keep amplifier commands disabled offline');
 }
 testSave().then(testLogs).then(testControl).then(testPowerDisplay).catch(function (error) { console.error(error); process.exitCode = 1; });

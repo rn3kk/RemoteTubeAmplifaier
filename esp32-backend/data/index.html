@@ -13,12 +13,15 @@
   <div id="version" hidden>Файлы страницы и прошивка разных версий: обновите файлы страницы (сервис внизу) или прошивку.</div>
   <div id="amp">
     <div class="head"><h1 class="amp-title">Р-140</h1>
-      <span class="header-frequency"><b id="tci-frequency">—</b> <span id="tci-unit">МГц</span></span><span class="chip" id="c-ptt">PTT</span>
+      <span class="header-frequency"><b id="tci-frequency">—</b> <span id="tci-unit">МГц</span></span>
+      <details class="ptt-info">
+        <summary class="chip" id="c-ptt">PTT?</summary>
+        <div id="ptt-info-text">PTT: нет данных</div>
+      </details>
       <button id="power">Включить</button>
       <span id="ampstate">-</span>
       <button id="resetprot" hidden>Сбросить защиту</button>
     </div>
-    <div id="txallow">-</div>
     <div id="ampnote"></div>
     <details class="amp-details"><summary>Состояние усилителя</summary><div class="chips">
       <span class="chip" id="c-power">Питание</span>
@@ -45,6 +48,7 @@
 </div>
   <section class="measurements" aria-labelledby="measurements-title">
     <div class="measurements-heading"><div><h2 id="measurements-title">Измерения усилителя</h2><p>Токи лампы и выходная мощность</p></div><span class="measurements-badge" id="measurement-state">Нет данных</span></div>
+    <div id="trip-peaks" role="status" hidden></div>
     <div class="measurement-grid">
       <article class="measurement-card"><div class="measurement-name">Анодный ток <span>IA</span></div><div class="measurement-value"><span id="measure-anode">—</span> <small>мА</small></div><div class="measurement-scale anode-zones" role="img" aria-label="До 850 мА допустимый ток, от 850 до 900 мА предупреждение, выше 900 мА защита"><i id="bar-anode"></i></div><div class="measurement-range"><span>0</span><span>1000 мА</span></div><div class="measurement-detail"><span class="zone-normal">до 850</span> · <span class="zone-warning">&gt;850–900</span> · <span class="zone-danger">защита &gt; 900 мА</span></div></article>
       <article class="measurement-card"><div class="measurement-name">Ток второй сетки <span>IG2</span></div><div class="measurement-value"><span id="measure-screen">—</span> <small>мА</small></div><div class="measurement-scale screen-zones" role="img" aria-label="До 55 мА допустимый ток, от 55 до 70 мА предупреждение, от 70 мА защита"><i id="bar-screen"></i></div><div class="measurement-range"><span>0</span><span>80 мА</span></div><div class="measurement-detail"><span class="zone-normal">до 55</span> · <span class="zone-warning">&gt;55–&lt;70</span> · <span class="zone-danger">защита ≥ 70 мА</span><br>С вычетом холостого тока</div></article>
@@ -69,11 +73,27 @@
 <section class="tab-panel" id="tab-settings" data-panel="settings" hidden>
 <div class="settings-grid">
 <div class="area-table">
+  <div class="title">Диапазон и частотная ячейка, кГц</div>
   <div id="bands"></div>
   <div id="table"></div>
   <div class="legend">Зелёная полоска - частота настроена и сохранена.</div>
 </div>
 <div class="area-tune">
+  <div id="panel" hidden>
+    <div class="hint" id="hint"></div>
+    <div id="servos"></div>
+    <div class="hint">Колесо мыши над ползунком: 10 шагов за щелчок, с Shift — 1 шаг.</div>
+    <div class="servo">
+      <div class="title">Переключатель БМЗ: <b id="swlabel">-</b></div>
+      <div class="steps" id="switch"></div>
+    </div>
+    <label class="mode"><input type="checkbox" id="lf"> Подстёжка для НЧ</label>
+    <div class="actions">
+      <button id="save">Сохранить</button>
+      <button id="reset">Сбросить точку</button>
+      <span id="unsaved"></span>
+    </div>
+  </div>
   <div id="control-mode">
     <div class="title">Управление положениями приводов</div>
     <div class="actions">
@@ -97,21 +117,6 @@
     </fieldset>
     <div id="tci-message" role="status"></div>
   </form>
-  <div id="panel" hidden>
-    <div class="hint" id="hint"></div>
-    <div id="servos"></div>
-    <div class="hint">Колесо мыши над ползунком: 10 шагов за щелчок, с Shift — 1 шаг.</div>
-    <div class="servo">
-      <div class="title">Переключатель БМЗ: <b id="swlabel">-</b></div>
-      <div class="steps" id="switch"></div>
-    </div>
-    <label class="mode"><input type="checkbox" id="lf"> Подстёжка для НЧ</label>
-    <div class="actions">
-      <button id="save">Сохранить</button>
-      <button id="reset">Сбросить точку</button>
-      <span id="unsaved"></span>
-    </div>
-  </div>
 </div>
 
 </div>
@@ -161,6 +166,11 @@
 </div>
 </section>
 <section class="tab-panel" id="tab-diagnostics" data-panel="diagnostics" hidden>
+  <div class="diagnostics-card">
+    <h2>Передача</h2>
+    <div id="txallow">PTT: нет данных</div>
+    <div id="ptt-relay">Реле 6: нет данных</div>
+  </div>
   <div class="diagnostics-card"><h2>Измерительные датчики и защита</h2>
     <div class="measurement-status"><div class="measurement-status-text"><strong id="measurement-protection">Защита INA3221 не настроена</strong><span id="measurement-reason">Состояние CRITICAL неизвестно</span></div><button type="button" id="measurement-reset" disabled>Сбросить защиту</button></div>
     <div class="measurement-devices"><span id="measurement-ina3221">INA3221: нет данных</span><span id="measurement-ina226">INA226: нет данных</span></div>
@@ -187,6 +197,17 @@
     <p class="measurement-caption">Внешняя аппаратная защёлка CRITICAL не подключена. Отображение и программная реакция требуют проверки на стенде.</p>
   </div>
 </section>
+<section class="tab-panel" id="tab-logs" data-panel="logs" hidden aria-labelledby="log-title">
+  <h2 id="log-title">Журнал контроллера</h2>
+  <div class="actions">
+    <label class="mode"><input type="checkbox" id="logging" disabled> Записывать логи</label>
+    <a id="logs-download" class="download-button" href="/api/logs/download" download="tubeamp-log.txt">Скачать логи</a>
+  </div>
+  <div class="hint">Галка сохраняется при выключении питания. Здесь — последние сообщения текущего запуска;
+    при заполнении журнала старые строки заменяются новыми.</div>
+  <div id="log-message" role="status"></div>
+  <pre id="log-output" tabindex="0" aria-label="Сообщения журнала"></pre>
+</section>
 <section class="tab-panel help-panel" id="tab-help" data-panel="help" hidden aria-labelledby="help-title">
   <h2 id="help-title">Что делать, если сработала защита</h2>
   <p class="help-warning">Контроллер снимает PTT (реле 6) и отключает анодное напряжение от лампы (реле 5). <strong>Сетевое питание и обдув сохраняются.</strong> Внутри усилителя может оставаться опасное напряжение.</p>
@@ -198,6 +219,8 @@
   <p>Блокировка сохраняется до ручного сброса. Если усилитель уже готов, после сброса контроллер снова подаст анодное напряжение на лампу и проверит запрос PTT.</p>
   <details>
     <summary>Какая защита сработала и почему сброс отклонён</summary>
+    <p>При первой аварии четыре шкалы и числа показывают максимумы измерений за 250 мс до срабатывания. Для первой сетки выбирается наибольший по модулю ток с его знаком. Пики разных каналов могут относиться к разным моментам. Короткий выброс между отсчётами может не попасть в снимок.</p>
+    <p>Прочерк означает, что достоверного значения нет. Контроллер продолжает измерения для проверки условий сброса. Снимок хранится в оперативной памяти до успешного сброса или перезапуска контроллера. Обновление страницы его не стирает.</p>
     <p><strong>Штатная защита усилителя · IO43.</strong> Низкий уровень (LOW) сообщает об аварии. По этому входу контроллер получает общий сигнал без указания конкретной неисправности. Если сработал только IO43, для сброса показания INA3221 не требуются.</p>
     <p><strong>CRITICAL датчика INA3221 · IO16.</strong> Это отдельный вход, активный при LOW. Датчик может указать канал анода, второй сетки или измерителя мощности. Если флаги прочитать не удалось, причина может остаться неизвестной.</p>
     <p>Оба входа должны вернуться в неактивное состояние (HIGH). Контроллер отклонит сброс, если прерывания защиты не работают, событие ещё обрабатывается или возникла новая авария.</p>
@@ -371,17 +394,6 @@
 </section>
 
 </div>
-<dialog id="log-panel" hidden aria-labelledby="log-title">
-  <div class="log-heading"><h2 id="log-title">Журнал контроллера</h2><button type="button" id="close-logs" aria-label="Закрыть журнал">Закрыть</button></div>
-  <div class="actions">
-    <label class="mode"><input type="checkbox" id="logging" disabled> Записывать логи</label>
-    <a id="logs-download" class="download-button" href="/api/logs/download" download="tubeamp-log.txt">Скачать логи</a>
-  </div>
-  <div class="hint">Галка сохраняется при выключении питания. Здесь — последние сообщения текущего запуска;
-    при заполнении журнала старые строки заменяются новыми.</div>
-  <div id="log-message" role="status"></div>
-  <pre id="log-output" tabindex="0" aria-label="Сообщения журнала"></pre>
-</dialog>
 <script src="app.js"></script>
 </body>
 </html>

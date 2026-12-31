@@ -30,7 +30,7 @@ struct MeasurementValue {
 class Measurements {
 public:
   void begin(const MeasurementConfig &config);
-  void update(uint32_t now);
+  bool update(uint32_t now);  // One polling step completed
   bool configured() const { return configured_; }
   const char *ina226Status() const { return status226_; }
   const char *ina3221Status() const { return status3221_; }

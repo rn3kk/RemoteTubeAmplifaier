@@ -119,6 +119,8 @@ const uint8_t PROTECTION_CAUSE_CRITICAL_GPIO = 0x01, PROTECTION_CAUSE_EXTERNAL_G
 const uint16_t PROTECTION_CAUSE_GPIO16 = 1u << 14, PROTECTION_CAUSE_GPIO43 = 1u << 15;
 bool protectionLatched = false, criticalUnknown = false, protectionInterruptsReady = false;
 uint16_t criticalCauses = 0;
+volatile uint64_t firstTripUs=0;
+struct PeakMock { bool cleared=false; void clear(){cleared=true;} } protectionPeaks;
 volatile uint8_t protectionIsrReasons = 0, pendingProtectionIsrReasons = 0;
 volatile uint32_t protectionGeneration = 0;
 struct Input { int pin; uint32_t debounceMs; bool active; bool raw; uint32_t since; };
@@ -213,7 +215,8 @@ static void testRepeatedEventsAndCauses() {
   assert(registered16 && registered43);
   setPin(16,LOW); setPin(43,LOW);
   GPIO.status |= BIT(16); GPIO.status1.val |= BIT(11);
-  registered16(nullptr); registered43(nullptr); registered43(nullptr);
+  mockNow=123; registered16(nullptr); mockNow=150; registered43(nullptr); registered43(nullptr);
+  assert(firstTripUs==123000);
   assert(isOff(15) && isOff(42) && protectionGeneration==3);
   assert((protectionIsrReasons&3)==3);
   updateCriticalProtection();

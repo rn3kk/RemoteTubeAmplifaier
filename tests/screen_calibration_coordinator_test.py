@@ -114,6 +114,7 @@ const int INA_CRITICAL_PIN=16, INPUT_PROTECTION_PIN=43, INPUT_ACTIVE_LEVEL=LOW, 
 const uint32_t POWER_HISTORY_ON=1, POWER_HISTORY_COOLING=2;
 const uint8_t PROTECTION_CAUSE_EXTERNAL_GPIO=2;
 bool protectionInterruptsReady=true, protectionLatched=false, criticalUnknown=false;
+volatile uint64_t firstTripUs=0;
 volatile uint8_t protectionIsrReasons=0, pendingProtectionIsrReasons=0;
 volatile uint32_t protectionGeneration=0;
 uint16_t criticalCauses=0;

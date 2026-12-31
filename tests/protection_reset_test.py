@@ -29,6 +29,8 @@ pre=r"""
 #define LOW 0
 #define HIGH 1
 struct Mux{}; Mux protectionMux;
+volatile uint64_t firstTripUs=0;
+struct PeakMock { bool cleared=false; void clear(){cleared=true;} } protectionPeaks;
 uint32_t protectionGeneration=3, nowMs=1000; volatile uint8_t pendingProtectionIsrReasons=0, protectionIsrReasons=1;
 bool protectionInterruptsReady=true,protectionLatched=true,criticalUnknown=false;
 struct Input{bool active=false;} protectionInput;
@@ -62,7 +64,9 @@ int main(){
  reset();protectionLatched=false;protectionIsrReasons=0;criticalCauses=0;relayHv=true;
  handleProtectionReset();
  assert(errors==1&&lastStatus==409&&on==0&&relayHv&&!relayPttAvailable);
+ assert(!protectionPeaks.cleared); firstTripUs=123;
  reset();measurements.a.sampledAt=500;measurements.s.sampledAt=500;handleProtectionReset();assert(!protectionLatched&&relayHv);
+ assert(protectionPeaks.cleared&&firstTripUs==0);
  reset();measurements.a.sampledAt=499;reject();
  reset();measurements.s.sampledAt=499;reject();
  reset();measurements.a.valid=false;reject();reset();measurements.ar=false;reject();
