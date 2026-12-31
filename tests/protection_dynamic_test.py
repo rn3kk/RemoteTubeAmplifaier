@@ -44,7 +44,7 @@ def extract_function(source, name):
 
 source = SOURCE.read_text(encoding="utf-8")
 names = ["releasePttCommand", "criticalProtectionISR", "pttMonitorISR",
-         "initializeCriticalProtectionInterrupts", "setRelay",
+         "initializeCriticalProtectionInterrupts", "pttReleasedForResetLocked", "setRelay",
          "updateCriticalProtection", "handleProtectionReset"]
 functions = "\n\n".join(extract_function(source, name) for name in names)
 
@@ -68,7 +68,7 @@ typedef void (*gpio_isr_t)(void *);
 struct portMUX_TYPE { int unused; };
 #define portMUX_INITIALIZER_UNLOCKED {0}
 portMUX_TYPE protectionMux = portMUX_INITIALIZER_UNLOCKED;
-int criticalExitCount = 0, injectOnCriticalExit = 0;
+int criticalExitCount = 0, injectOnCriticalExit = 0, pressOnExit = 0;
 gpio_isr_t registered16 = nullptr, registered43 = nullptr;
 bool failInstall = false;
 int failHandlerPin = -1;
@@ -100,13 +100,14 @@ void setPin(int pin, int level) {
   else { if (level == LOW) GPIO.in1.val &= ~bit; else GPIO.in1.val |= bit; }
 }
 #define portENTER_CRITICAL(mux) ((void)(mux))
-#define portEXIT_CRITICAL(mux) do { (void)(mux); ++criticalExitCount; if (injectOnCriticalExit == criticalExitCount) { setPin(16, LOW); GPIO.status |= BIT(16); criticalProtectionISR(nullptr); } } while (0)
+#define portEXIT_CRITICAL(mux) do { (void)(mux); ++criticalExitCount; if (pressOnExit == criticalExitCount) setPin(PTT_MONITOR_PIN,LOW); if (injectOnCriticalExit == criticalExitCount) { setPin(16, LOW); GPIO.status |= BIT(16); criticalProtectionISR(nullptr); } } while (0)
 #define portENTER_CRITICAL_ISR(mux) ((void)(mux))
 #define portEXIT_CRITICAL_ISR(mux) ((void)(mux))
 const int RELAY_ACTIVE_LEVEL = LOW, RELAY_PTT_AVAILABLE_PIN = 15;
 const int RELAY_3000V_TO_TUBE_PIN = 42, INA_CRITICAL_PIN = 16;
 const int PTT_MONITOR_PIN = 17;
 const uint32_t POWER_HISTORY_ON = 1, POWER_HISTORY_COOLING = 2;
+bool restoringHvAfterReset=false;
 bool pttMonitorReady = true, powerHistoryStorageOk = true, powerHistoryValid = true;
 volatile bool screenCalibrationTx=false, screenCalibrationTimedOut=false, screenCalibrationInputInterrupted=false;
 volatile uint64_t screenCalibrationDeadlineUs=0;
@@ -203,7 +204,7 @@ static void resetState() {
   setPin(PTT_MONITOR_PIN,LOW);
   failInstall=false; failHandlerPin=-1; setPin(16,HIGH); setPin(43,HIGH);
   GPIO.status=0; GPIO.status1.val=0; outputHigh=0; outputLowWrites=0;
-  criticalExitCount=0; injectOnCriticalExit=0; sendErrorCount=0; lastError.clear();
+  criticalExitCount=0; injectOnCriticalExit=0; pressOnExit=0; sendErrorCount=0; lastError.clear();
   requestPttEnable=false; relayHv=true; relayPttAvailable=true;
   screenCalibrationTx=false; screenCalibrationTimedOut=false; screenCalibrationInputInterrupted=false;
   screenCalibrationDeadlineUs=0; screenCalibrationStorageFault=false;
@@ -246,6 +247,7 @@ static void testRepeatedEventsAndCauses() {
 }
 static void testResetRaceCannotEnergize() {
   resetState(); assert(initializeCriticalProtectionInterrupts());
+  setPin(PTT_MONITOR_PIN,HIGH);
   protectionLatched=true; relayHv=false;
   outputHigh |= (uint64_t(1)<<15)|(uint64_t(1)<<42);
   requestPttEnable=true;
@@ -292,6 +294,39 @@ static void testPttRequestAndDurableMarker() {
   assert(isOff(15) && isOff(42) && !pttCommandActive);
   assert(!setRelay(15,true));
 }
+static void testPressBeforeHvRestore() {
+  resetState(); assert(initializeCriticalProtectionInterrupts());
+  setPin(PTT_MONITOR_PIN,HIGH);
+  criticalProtectionISR(nullptr);
+  updateCriticalProtection();
+  protectionPeaks.cleared=false;
+  pressOnExit=criticalExitCount+2;
+  handleProtectionReset();
+  assert(sendErrorCount==1 && protectionLatched && !protectionPeaks.cleared);
+  assert(isOff(15) && isOff(42) && outputLowWrites==0);
+}
+static void testHeldPttReset() {
+  resetState(); assert(initializeCriticalProtectionInterrupts());
+  mockNow=100;
+  assert(setRelay(15,true));
+  criticalProtectionISR(nullptr);
+  updateCriticalProtection();
+  requestPttEnable=true;
+  protectionPeaks.cleared=false;
+  const auto trip=firstTripUs;
+  handleProtectionReset();
+  assert(sendErrorCount==1 && lastError.find("PTT")!=std::string::npos);
+  assert(protectionLatched && isOff(15) && isOff(42) && !pttCommandActive);
+  assert(!protectionPeaks.cleared && firstTripUs==trip);
+  setPin(PTT_MONITOR_PIN,HIGH);
+  pttMonitorISR(nullptr);
+  handleProtectionReset();
+  assert(sendErrorCount==1 && !protectionLatched && !isOff(42) && isOff(15));
+  assert(protectionPeaks.cleared && !pttCommandActive);
+  setPin(PTT_MONITOR_PIN,LOW);
+  updatePtt();
+  assert(pttCommandActive && !isOff(15));
+}
 static void testWrongCoreResetRejected() {
   resetState(); assert(initializeCriticalProtectionInterrupts());
   protectionLatched=true; currentCore++;
@@ -302,6 +337,8 @@ int main() {
   testActiveStartupAndFailure();
   testRepeatedEventsAndCauses();
   testResetRaceCannotEnergize();
+  testPressBeforeHvRestore();
+  testHeldPttReset();
   testWrongCoreResetRejected();
   testPttRequestAndDurableMarker();
   std::puts("Stage 03 dynamic protection tests passed");

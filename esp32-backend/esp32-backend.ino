@@ -272,6 +272,7 @@ volatile bool pttCommandStarted = false;
 volatile bool pttCommandEnded = false;
 volatile uint64_t pttCommandEndUs = 0;
 bool pttMonitorReady = false;
+bool restoringHvAfterReset = false;  // controller task only
 bool screenCalibrationTimerReady = false;
 PttCooling pttCooling;
 ScreenCalibration screenCalibration;
@@ -769,6 +770,13 @@ bool initializeCriticalProtectionInterrupts() {
 static_assert(RELAY_ACTIVE_LEVEL == LOW && RELAY_PTT_AVAILABLE_PIN == 15 &&
               RELAY_3000V_TO_TUBE_PIN == 42, "Protection GPIO polarity or pins changed");
 
+// Caller holds protectionMux. A pending edge is not a confirmed release.
+bool pttReleasedForResetLocked() {
+  return pttMonitorReady && !pttCommandActive &&
+         (GPIO.in & BIT(PTT_MONITOR_PIN)) != 0 &&
+         (GPIO.status & BIT(PTT_MONITOR_PIN)) == 0;
+}
+
 bool setRelay(int pin, bool on) {
   if (pin == RELAY_PTT_AVAILABLE_PIN) {
     portENTER_CRITICAL(&protectionMux);
@@ -802,7 +810,8 @@ bool setRelay(int pin, bool on) {
   }
   if (on && pin == RELAY_3000V_TO_TUBE_PIN) {
     portENTER_CRITICAL(&protectionMux);
-    const bool protectionActive = !ProtectionTask::permitsLocked(true) || !powerHistoryStorageOk || !protectionInterruptsReady || protectionLatched || protectionIsrReasons != 0 ||
+    const bool protectionActive = (restoringHvAfterReset && !pttReleasedForResetLocked()) ||
+      !ProtectionTask::permitsLocked(true) || !powerHistoryStorageOk || !protectionInterruptsReady || protectionLatched || protectionIsrReasons != 0 ||
       (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
       (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0;
     if (protectionActive) GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
@@ -2289,9 +2298,14 @@ void handleProtectionReset() {
     return;
   }
   portENTER_CRITICAL(&protectionMux);
+  const bool released = pttReleasedForResetLocked();
   const uint32_t resetGeneration = protectionGeneration;
   const bool eventPending = pendingProtectionIsrReasons != 0 || !ProtectionTask::resetReadyLocked(resetGeneration);
   portEXIT_CRITICAL(&protectionMux);
+  if (!released) {
+    sendError(409, pttMonitorReady ? "Отпустите PTT и повторите сброс защиты" : "Неисправен контроль PTT");
+    return;
+  }
   if (eventPending) {
     sendError(409, "событие защиты ещё не обработано");
     return;
@@ -2316,6 +2330,11 @@ void handleProtectionReset() {
     return;
   }
   portENTER_CRITICAL(&protectionMux);
+  if (!pttReleasedForResetLocked()) {
+    portEXIT_CRITICAL(&protectionMux);
+    sendError(409, "Отпустите PTT и повторите сброс защиты");
+    return;
+  }
   if (!ProtectionTask::resetReadyLocked(resetGeneration) ||
       protectionGeneration != resetGeneration || pendingProtectionIsrReasons != 0 ||
       (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
@@ -2324,32 +2343,43 @@ void handleProtectionReset() {
     sendError(409, "новое событие защиты во время сброса");
     return;
   }
+  const uint8_t savedReasons = protectionIsrReasons;
+  const uint64_t savedTripUs = firstTripUs;
   protectionLatched = false;
   protectionIsrReasons = 0;
   firstTripUs = 0;
   portEXIT_CRITICAL(&protectionMux);
   if (ampState == AMP_READY) {
+    restoringHvAfterReset = true;
     relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, true);
+    restoringHvAfterReset = false;
   }
-  updatePtt();
+  // Only the regular control loop may accept a new PTT request.
   portENTER_CRITICAL(&protectionMux);
   const bool newEvent = protectionGeneration != resetGeneration ||
     pendingProtectionIsrReasons != 0 || protectionIsrReasons != 0 ||
     (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
     (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0;
-  if (!newEvent) {
+  const bool pttBlocked = !pttReleasedForResetLocked();
+  const bool restoreFailed = ampState == AMP_READY && !relayHv;
+  if (newEvent || pttBlocked || restoreFailed) {
+    protectionLatched = true;
+    protectionIsrReasons |= savedReasons;
+    firstTripUs = savedTripUs;
+  } else {
     ProtectionTask::resetPeaksLocked();
     criticalCauses = 0;
     criticalUnknown = false;
   }
   portEXIT_CRITICAL(&protectionMux);
-  if (newEvent) {
-    protectionLatched = true;
+  if (newEvent || pttBlocked || restoreFailed) {
     relayHv = false;
     relayPttAvailable = false;
     setRelay(RELAY_3000V_TO_TUBE_PIN, false);
     setRelay(RELAY_PTT_AVAILABLE_PIN, false);
-    sendError(409, "новое событие защиты во время сброса");
+    if (newEvent) sendError(409, "новое событие защиты во время сброса");
+    else if (pttBlocked) sendError(409, "Отпустите PTT и повторите сброс защиты");
+    else sendError(409, "Не удалось разрешить анодное напряжение");
     return;
   }
   appLogPrintf("amp: protection reset");

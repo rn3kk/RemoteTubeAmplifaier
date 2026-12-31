@@ -21,6 +21,7 @@ while i<len(s):
  elif state=='l' and c=='\n': state='c'
  elif state=='b' and c=='*' and n=='/': state='c'; i+=1
  i+=1
+fn=s[s.index("bool pttReleasedForResetLocked() {"):s.index("bool setRelay(int pin, bool on) {")]+fn
 pre=r"""
 #include <cassert>
 #include <cstdint>
@@ -28,6 +29,9 @@ pre=r"""
 #define BIT(x) (1u<<(x))
 #define LOW 0
 #define HIGH 1
+const int PTT_MONITOR_PIN=17;
+bool restoringHvAfterReset=false,pttMonitorReady=true,pttCommandActive=false;
+int injectPtt=0;
 struct Mux{}; Mux protectionMux;
 volatile uint64_t firstTripUs=0;
 struct PeakMock { bool cleared=false; void clear(){cleared=true;} } protectionPeaks;
@@ -52,12 +56,12 @@ struct Meas{MeasurementValue a{100,true,1000},s{10,true,1000};bool ar=true,sr=tr
  MeasurementValue anode()const{return a;} MeasurementValue screenRaw()const{return s;}
  bool anodeLimitReady()const{return ar;}bool screenLimitReady()const{return sr;}} measurements;
 struct Cal{float anodeOffset=0,screenOffset=0,screenIdle=0;uint32_t idleValid=1;}measurementCalibration;
-void portENTER_CRITICAL(Mux*){++enterCount;if(enterCount==injectEnter){++protectionGeneration;pendingProtectionIsrReasons=1;}} void portEXIT_CRITICAL(Mux*){}
+void portENTER_CRITICAL(Mux*){++enterCount;if(enterCount==injectPtt)GPIO.in&=~BIT(17);if(enterCount==injectEnter){++protectionGeneration;pendingProtectionIsrReasons=1;}} void portEXIT_CRITICAL(Mux*){}
 bool setRelay(int p,bool v){if(p==42&&v){on++;if(injectOnRestore){++protectionGeneration;pendingProtectionIsrReasons=1;GPIO.status|=BIT(16);injectOnRestore=false;}}if(p==15)relayPttAvailable=v;return true;}
 void updatePtt(){setRelay(15,true);}
 """
 tests=r"""
-void reset(){protectionInterruptsReady=true;protectionLatched=true;criticalUnknown=false;
+void reset(){injectPtt=0;pttMonitorReady=true;pttCommandActive=false;protectionPeaks.cleared=false;protectionInterruptsReady=true;protectionLatched=true;criticalUnknown=false;
  protectionGeneration=3;pendingProtectionIsrReasons=0;protectionIsrReasons=1;criticalCauses=1;
  level16=HIGH;core=protectionInterruptCore=0;nowMs=1000;GPIO=G{};ampState=AMP_READY;relayHv=false;on=errors=lastStatus=enterCount=injectEnter=0;injectOnRestore=false;
  measurements.a={100,true,1000};measurements.s={10,true,1000};measurements.ar=measurements.sr=true;measurementCalibration={0,0,0,1};}
@@ -70,6 +74,14 @@ int main(){
  handleProtectionReset();
  assert(errors==1&&lastStatus==409&&on==0&&relayHv&&!relayPttAvailable);
  assert(!protectionPeaks.cleared); firstTripUs=123;
+ reset();GPIO.in&=~BIT(17);reject();assert(lastStatus==409&&!protectionPeaks.cleared);
+ reset();GPIO.status=BIT(17);reject();
+ reset();pttMonitorReady=false;reject();
+ reset();pttCommandActive=true;reject();
+ reset();injectPtt=2;reject();
+ reset();injectPtt=3;handleProtectionReset();
+ assert(lastStatus==409 && !relayHv && !relayPttAvailable && protectionLatched);
+ assert(criticalCauses==1 && firstTripUs==123 && !protectionPeaks.cleared);
  reset(); ProtectionTask::failed=true; reject(); assert(lastStatus==503 && !protectionPeaks.cleared);
  ProtectionTask::failed=false;
  reset(); ProtectionTask::ready=false; reject(); assert(!protectionPeaks.cleared);

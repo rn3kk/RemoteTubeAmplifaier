@@ -45,7 +45,7 @@ def extract_function(source, name):
 
 
 source = SOURCE.read_text(encoding="utf-8")
-names = ["releasePttCommand", "criticalProtectionISR", "screenCalibrationTimerISR", "setRelay",
+names = ["releasePttCommand", "criticalProtectionISR", "screenCalibrationTimerISR", "pttReleasedForResetLocked", "setRelay",
          "setScreenCalibrationPending", "loadMeasurementCalibration", "screenCalibrationProtectionClear", "screenCalibrationRunning",
          "releaseScreenCalibrationPtt", "finishScreenCalibration", "updateScreenCalibration", "recoverScreenCalibration",
          "handleScreenCalibration"]
@@ -119,6 +119,7 @@ volatile uint8_t protectionIsrReasons=0, pendingProtectionIsrReasons=0;
 volatile uint32_t protectionGeneration=0;
 uint16_t criticalCauses=0;
 uint32_t screenCalibrationGeneration=0;
+bool restoringHvAfterReset=false;
 bool pttMonitorReady=true, powerHistoryStorageOk=true, powerHistoryValid=true;
 uint32_t powerHistoryFlags=POWER_HISTORY_ON|POWER_HISTORY_COOLING;
 volatile bool pttCommandActive=false, pttCommandStarted=false, pttCommandEnded=false;
