@@ -329,3 +329,24 @@ input[type=range], label.mode input { accent-color: var(--ui-accent); }
 #trip-peaks:not([hidden]) { background: #572321; color: #ffdbca; border-left: 4px solid #ff8266; padding: 3px 8px; font-size: 13px; font-weight: bold; line-height: 18px; }
 #trip-peaks:not([hidden]) + .measurement-grid { height: calc(100% - 24px); }
 #trip-peaks:not([hidden]) + .measurement-grid .measurement-value { color: #ffbe99; }
+
+.meter-warning:not([hidden]) {
+  grid-column: 2;
+  grid-row: 2;
+  color: #ffca80;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.measurements:has(.meter-warning:not([hidden])) { height: auto; }
+.measurements:has(.meter-warning:not([hidden])) .measurement-grid {
+  height: auto;
+  grid-template-rows: repeat(4, minmax(36px, auto));
+}
+.measurement-card:has(.meter-warning:not([hidden])) { row-gap: 1px; }
+.meter-warning.replace-scale:not([hidden]) { grid-row: 1; }
+.measurement-card .meter-warning.replace-scale:not([hidden]) + .measurement-scale { display: none; }
+@media (max-width: 600px) {
+  .meter-warning:not([hidden]) { font-size: 11px; }
+}

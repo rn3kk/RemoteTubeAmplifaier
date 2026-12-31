@@ -125,6 +125,50 @@ async function main(){
   assert.equal(el('measurement-reset').disabled, true);
   assert.equal(el('trip-peaks').hidden, true);
   assert.equal(el('measure-anode').textContent, '10.0');
+  const m = state.measurements;
+  Object.assign(m, {configured:true, ina226:'ok', ina3221:'ok', gridMa:0.25,
+    screenCalibrated:true, screenRawMa:34, anodeLimitSet:true, screenLimitSet:true, powerW:20});
+  for (const name of ['anode','screen','grid','power'])
+    assert.ok(html.includes('id="warning-'+name+'"'));
+  m.ina226='i2c_nack';
+  refresh(); await settle();
+  assert.equal(el('warning-grid').textContent,'Измерение недоступно');
+  assert.equal(el('measure-grid').textContent,'—');
+  assert.equal(el('measure-anode').textContent,'10.0');
+  assert.equal(el('warning-screen').hidden,true);
+  m.ina226='ok'; m.ina3221='i2c_timeout';
+  refresh(); await settle();
+  assert.equal(el('warning-grid').hidden,true);
+  assert.equal(el('measure-grid').textContent,'0.250');
+  assert.equal(el('measure-anode').textContent,'—');
+  assert.equal(el('power-raw-current').textContent,'—');
+  assert.equal(el('measure-power').textContent,'—');
+  assert.equal(el('warning-power').textContent,'Измерение недоступно');
+  for (const name of ['anode','screen'])
+    assert.equal(el('warning-'+name).textContent,'Датчик недоступен. Защита не подтверждена');
+  state.protectLatched=true;
+  refresh(); await settle();
+  assert.equal(el('measure-power').textContent,'980.0');
+  assert.equal(el('measure-anode').textContent,'950.0');
+  assert.equal(el('warning-anode').hidden,false);
+  state.protectLatched=false;
+  m.ina3221='ok'; m.anodeLimitSet=false; m.screenLimitSet=false;
+  refresh(); await settle();
+  assert.equal(el('warning-anode').textContent,'Защита не подтверждена');
+  assert.equal(el('warning-screen').textContent,'Защита не подтверждена');
+  m.anodeLimitSet=true; m.screenLimitSet=true;
+  m.ina3221='out_of_range'; m.powerUa=null; m.powerW=null;
+  refresh(); await settle();
+  assert.equal(el('warning-anode').hidden,true);
+  assert.equal(el('warning-screen').hidden,true);
+  assert.equal(el('warning-power').hidden,false);
+  m.ina3221='ok'; m.powerUa=2; m.powerW=20;
+  refresh(); await settle();
+  assert.equal(el('warning-power').hidden,true);
+  online=false;
+  refresh(); await settle();
+  for (const name of ['anode','screen','grid','power'])
+    assert.equal(el('warning-'+name).hidden,true);
   console.log('UI reconnect test passed');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

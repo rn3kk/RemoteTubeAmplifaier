@@ -500,13 +500,53 @@ function setMeter(id, value, min, max, bipolar) {
   else bar.style.clipPath = "inset(0 " + (100 - percent) + "% 0 0)";
 }
 
+function showMeterWarning(channel, message, replaceScale) {
+  const warning = $("warning-" + channel);
+  if (!warning) return;
+  if (warning.textContent !== message) warning.textContent = message;
+  warning.hidden = !message;
+  warning.classList.toggle("replace-scale", replaceScale);
+}
+
 function showMeasurements(m) {
   const known = m && m.configured;
   const number = function (value, places) {
     return typeof value === "number" && Number.isFinite(value) ? value.toFixed(places) : "—";
   };
   const frozen = !!(controllerAvailable && state && state.protectLatched);
-  const display = frozen ? m && m.peaks : m;
+  // INA3221 reports a shared device status. An out-of-range sample only
+  // invalidates its own channel, so use the numeric fields in that case.
+  const lost3221 = m && m.ina3221 && m.ina3221 !== "ok" && m.ina3221 !== "out_of_range";
+  const lost226 = m && m.ina226 && m.ina226 !== "ok";
+  const live = m && {
+    anodeMa: lost3221 ? null : m.anodeMa,
+    screenMa: lost3221 ? null : m.screenMa,
+    gridMa: lost226 ? null : m.gridMa,
+    powerUa: lost3221 ? null : m.powerUa,
+    powerW: lost3221 ? null : m.powerW
+  };
+  const display = frozen ? m && m.peaks : live;
+  const unavailable = "Измерение недоступно";
+  const unprotected = "Защита не подтверждена";
+  const sensorLost = "Датчик недоступен. " + unprotected;
+  let anodeWarning = "", screenWarning = "";
+  if (m) {
+    if (lost3221) {
+      anodeWarning = screenWarning = sensorLost;
+    } else {
+      if (!Number.isFinite(m.anodeMa)) anodeWarning = unavailable;
+      if (m.anodeLimitSet === false) anodeWarning = anodeWarning ? unavailable + ". " + unprotected : unprotected;
+      if (m.screenCalibrated === false && Number.isFinite(m.screenRawMa))
+        screenWarning = "Требуется калибровка";
+      else if (!Number.isFinite(m.screenMa)) screenWarning = unavailable;
+      if (m.screenLimitSet === false && m.screenCalibrated)
+        screenWarning = screenWarning ? unavailable + ". " + unprotected : unprotected;
+    }
+  }
+  showMeterWarning("anode", anodeWarning, !frozen && !Number.isFinite(live && live.anodeMa));
+  showMeterWarning("screen", screenWarning, !frozen && !Number.isFinite(live && live.screenMa));
+  showMeterWarning("grid", live && !Number.isFinite(live.gridMa) ? unavailable : "", !frozen);
+  showMeterWarning("power", live && !Number.isFinite(live.powerUa) ? unavailable : "", !frozen);
   const banner = $("trip-peaks");
   banner.hidden = !frozen;
   banner.textContent = !frozen ? "" : display ? "Защита · пики за " + display.windowMs + " мс до аварии" :
@@ -524,13 +564,14 @@ function showMeasurements(m) {
   setMeter("bar-screen", display && display.screenMa, 0, 80, false);
   setMeter("bar-grid", display && display.gridMa, -1, 1, true);
   setMeter("bar-power", calibratedPower ? powerW : null, 0, 1500, false);
-  $("measure-power").textContent = calibratedPower ? (powerAvailable ? number(powerW, 1) : "Нет данных") : number(powerUa, 1);
+  const missingWatts = Number.isFinite(powerUa) ? "Нет данных" : "—";
+  $("measure-power").textContent = calibratedPower ? (powerAvailable ? number(powerW, 1) : missingWatts) : number(powerUa, 1);
   $("measure-power-unit").textContent = calibratedPower ? "Вт" : "мкА";
   const powerScaleText = scaleReady ? Number(powerScale.toPrecision(6)).toString() : "";
   $("measure-power-calibration").textContent = scaleReady
-    ? Number.isFinite(m.powerW) ? "Коэффициент " + powerScaleText + " Вт/мкА" : "Коэффициент " + powerScaleText + " Вт/мкА; мощность недоступна"
+    ? Number.isFinite(live.powerW) ? "Коэффициент " + powerScaleText + " Вт/мкА" : "Коэффициент " + powerScaleText + " Вт/мкА; мощность недоступна"
     : "Коэффициент мощности не задан";
-  $("power-raw-current").textContent = number(m && m.powerUa, 1);
+  $("power-raw-current").textContent = number(live && live.powerUa, 1);
   const status = known && m.ina226 === "ok" && m.ina3221 === "ok";
   $("measurement-state").textContent = !known ? "Датчики не настроены" : status ? "Датчики отвечают" : "Ошибка датчика";
   $("measurement-ina226").textContent = "INA226: " + (m ? SENSOR_STATUS[m.ina226] || m.ina226 : "нет данных");
