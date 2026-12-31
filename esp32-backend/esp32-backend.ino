@@ -12,6 +12,7 @@
 #include <SPI.h>
 #include <LittleFS.h>
 #include <WebServer.h>
+#include "ControlExchange.h"
 #include "TciClient.h"
 #include "AppLog.h"
 #include "ControlLogic.h"
@@ -130,11 +131,6 @@ const int SWITCH_HOME_STEP = SWITCH_STEPS_PER_POS; // шаг поиска 180°
 const int SWITCH_HOME_SEARCH_LIMIT = 5 * 4096; // пять полных оборотов серво
 #endif
 
-// Входы от усилителя, активный уровень INPUT_ACTIVE_LEVEL (замыкание на GND или выход оптрона)
-const int INPUT_PROTECTION_PIN = 43;  // сработала защита
-const int INPUT_ACTIVE_LEVEL = LOW;
-const uint32_t INPUT_DEBOUNCE_MS = 50;
-
 // При выключении анодное и питание анодного БП снимаются сразу,
 // 220 В остаётся для охлаждения ламп в течение COOLDOWN_MS.
 const uint32_t COOLDOWN_MS = 240000;
@@ -213,6 +209,7 @@ const int STS_MAX_ID = 253;
 const uint32_t STS_REPLY_TIMEOUT_MS = 5;
 
 WebServer server(80);
+ControlExchange command;
 Preferences prefs;
 struct PowerHistoryRecord {
   uint32_t value;
@@ -227,6 +224,8 @@ uint32_t powerHistoryFlags = 0;
 
 
 Point points[MAX_POINTS];
+Point tableSnapshot[MAX_POINTS];
+int tableCount = 0;
 int pointsCount = 0;
 
 // -1 - положение ещё не задавалось
@@ -334,16 +333,6 @@ Retune capRetune = {SERVO_ID_CAP, "cap", false, false, 0};
 Retune varioRetune = {SERVO_ID_VARIO, "vario", false, false, 0};
 uint32_t retuneStart = 0;
 uint32_t lastRetuneCheck = 0;
-
-// Вход с подавлением дребезга
-struct Input {
-  int pin;
-  uint32_t debounceMs;
-  bool active;
-  bool raw;
-  uint32_t since;
-};
-Input protectionInput = {INPUT_PROTECTION_PIN, INPUT_DEBOUNCE_MS, false, false, 0};
 
 // Загрузка файлов веб-страницы через /api/www
 File uploadFile;
@@ -461,8 +450,8 @@ bool parsePointLine(String line) {
 
 String pointsCsv() {
   String csv = "# частота кГц;КПЕ;вариометр;БМЗ;подстёжка НЧ (КПЕ и вариометр 0..2162 = 190°, БМЗ - номер положения, подстёжка 0/1)\n";
-  for (int i = 0; i < pointsCount; i++) {
-    const Point &p = points[i];
+  for (int i = 0; i < tableCount; i++) {
+    const Point &p = tableSnapshot[i];
     if (p.saved)
       csv += String(p.freqKhz) + ";" + String(p.cap) + ";" + String(p.vario) + ";" + String(p.sw) + ";" + String(p.lf) + "\n";
   }
@@ -712,9 +701,7 @@ bool loadPowerHistory() {
 
 
 const uint8_t PROTECTION_CAUSE_CRITICAL_GPIO = 0x01;
-const uint8_t PROTECTION_CAUSE_EXTERNAL_GPIO = 0x02;
 const uint16_t PROTECTION_CAUSE_GPIO16 = 1u << 14;
-const uint16_t PROTECTION_CAUSE_GPIO43 = 1u << 15;
 
 // Caller holds protectionMux. Record the commanded release after the GPIO
 // write, so cooling never starts before the output was deasserted.
@@ -765,18 +752,6 @@ void IRAM_ATTR criticalProtectionISR(void *) {
   if (!protectionIsrReasons) firstTripUs = esp_timer_get_time();
   protectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
   pendingProtectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
-  ++protectionGeneration;
-  portEXIT_CRITICAL_ISR(&protectionMux);
-}
-
-void IRAM_ATTR externalProtectionISR(void *) {
-  portENTER_CRITICAL_ISR(&protectionMux);
-  GPIO.out_w1ts = BIT(RELAY_PTT_AVAILABLE_PIN);
-  GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
-  releasePttCommand();
-  if (!protectionIsrReasons) firstTripUs = esp_timer_get_time();
-  protectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
-  pendingProtectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
   ++protectionGeneration;
   portEXIT_CRITICAL_ISR(&protectionMux);
 }
@@ -853,11 +828,6 @@ bool initializeCriticalProtectionInterrupts() {
     pendingProtectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
     ++protectionGeneration;
   }
-  if ((GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0) {
-    protectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
-    pendingProtectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
-    ++protectionGeneration;
-  }
   esp_err_t result = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
   if (result != ESP_OK) {
     criticalUnknown = true;
@@ -867,16 +837,10 @@ bool initializeCriticalProtectionInterrupts() {
 
   result = gpio_set_intr_type((gpio_num_t)INA_CRITICAL_PIN, GPIO_INTR_NEGEDGE);
   if (result == ESP_OK)
-    result = gpio_set_intr_type((gpio_num_t)INPUT_PROTECTION_PIN, GPIO_INTR_NEGEDGE);
-  if (result == ESP_OK)
     result = gpio_isr_handler_add((gpio_num_t)INA_CRITICAL_PIN, criticalProtectionISR, nullptr);
-  if (result == ESP_OK)
-    result = gpio_isr_handler_add((gpio_num_t)INPUT_PROTECTION_PIN, externalProtectionISR, nullptr);
   if (result != ESP_OK) {
     gpio_isr_handler_remove((gpio_num_t)INA_CRITICAL_PIN);
-    gpio_isr_handler_remove((gpio_num_t)INPUT_PROTECTION_PIN);
     gpio_intr_disable((gpio_num_t)INA_CRITICAL_PIN);
-    gpio_intr_disable((gpio_num_t)INPUT_PROTECTION_PIN);
     criticalUnknown = true;
     protectionLatched = true;
     return false;
@@ -886,12 +850,6 @@ bool initializeCriticalProtectionInterrupts() {
   if ((GPIO.in & BIT(INA_CRITICAL_PIN)) == 0) {
     protectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
     pendingProtectionIsrReasons |= PROTECTION_CAUSE_CRITICAL_GPIO;
-    ++protectionGeneration;
-    protectionLatched = true;
-  }
-  if ((GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0) {
-    protectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
-    pendingProtectionIsrReasons |= PROTECTION_CAUSE_EXTERNAL_GPIO;
     ++protectionGeneration;
     protectionLatched = true;
   }
@@ -914,9 +872,7 @@ bool setRelay(int pin, bool on) {
     portENTER_CRITICAL(&protectionMux);
     const bool protectionActive = !protectionInterruptsReady || protectionLatched || protectionIsrReasons != 0 ||
       (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
-      (GPIO.status1.val & BIT(INPUT_PROTECTION_PIN - 32)) != 0 ||
-      (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0 ||
-      (GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0;
+      (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0;
     const bool requestActive = pttMonitorReady &&
       (GPIO.in & BIT(PTT_MONITOR_PIN)) == 0 &&
       (GPIO.status & BIT(PTT_MONITOR_PIN)) == 0;
@@ -946,9 +902,7 @@ bool setRelay(int pin, bool on) {
     portENTER_CRITICAL(&protectionMux);
     const bool protectionActive = !powerHistoryStorageOk || !protectionInterruptsReady || protectionLatched || protectionIsrReasons != 0 ||
       (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
-      (GPIO.status1.val & BIT(INPUT_PROTECTION_PIN - 32)) != 0 ||
-      (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0 ||
-      (GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0;
+      (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0;
     if (protectionActive) GPIO.out1_w1ts.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
     else GPIO.out1_w1tc.val = BIT(RELAY_3000V_TO_TUBE_PIN - 32);
     portEXIT_CRITICAL(&protectionMux);
@@ -956,17 +910,6 @@ bool setRelay(int pin, bool on) {
   }
   digitalWrite(pin, on ? RELAY_ACTIVE_LEVEL : !RELAY_ACTIVE_LEVEL);
   return on;
-}
-
-void updateInput(Input &in) {
-  bool value = digitalRead(in.pin) == INPUT_ACTIVE_LEVEL;
-  if (value != in.raw) {
-    in.raw = value;
-    in.since = millis();
-  } else if (value != in.active && millis() - in.since >= in.debounceMs) {
-    in.active = value;
-    appLogPrintf("input GPIO %d -> %s\n", in.pin, value ? "active" : "inactive");
-  }
 }
 
 AutoSelection automaticSelection() {
@@ -1088,8 +1031,7 @@ void updateCriticalProtection() {
   const uint8_t newIsrReasons = pendingProtectionIsrReasons;
   pendingProtectionIsrReasons = 0;
   portEXIT_CRITICAL(&protectionMux);
-  const bool active = digitalRead(INA_CRITICAL_PIN) == LOW ||
-                      digitalRead(INPUT_PROTECTION_PIN) == LOW || isrReasons != 0;
+  const bool active = digitalRead(INA_CRITICAL_PIN) == LOW || isrReasons != 0;
   uint16_t causes = measurements.takeCriticalFlags();
   if (!active && causes == 0) return;
   protectionLatched = true;
@@ -1098,8 +1040,6 @@ void updateCriticalProtection() {
   setRelay(RELAY_3000V_TO_TUBE_PIN, false);
   if (isrReasons & PROTECTION_CAUSE_CRITICAL_GPIO)
     causes |= PROTECTION_CAUSE_GPIO16;
-  if (isrReasons & PROTECTION_CAUSE_EXTERNAL_GPIO)
-    causes |= PROTECTION_CAUSE_GPIO43;
   if (newIsrReasons & PROTECTION_CAUSE_CRITICAL_GPIO) {
     if (!measurements.configured() || !measurements.readCriticalFlags())
       criticalUnknown = true;
@@ -1356,7 +1296,6 @@ void ampPowerOff() {
 
 // Последовательность включения, защита и разрешение PTT
 void updateAmp() {
-  updateInput(protectionInput);
   if (!powerHistoryStorageOk && ampState != AMP_OFF && ampState != AMP_COOLING)
     ampPowerOff();
   uint32_t elapsed = millis() - ampStateSince;
@@ -1369,11 +1308,6 @@ void updateAmp() {
     appLogPrintf("amp: soft start done, anode PSU on, warming up");
   } else if (ampState == AMP_WARMUP && elapsed >= WARMUP_MS) {
     updateCriticalProtection();
-    if (protectionInput.active || digitalRead(INPUT_PROTECTION_PIN) == INPUT_ACTIVE_LEVEL) {
-      if (!protectionLatched)
-        appLogPrintf("amp: protection tripped, high voltage off");
-      protectionLatched = true;
-    }
     if (!protectionLatched) {
       relayHv = setRelay(RELAY_3000V_TO_TUBE_PIN, true);
     }
@@ -1535,8 +1469,8 @@ void loadMeasurementCalibration() {
 }
 
 bool readCalibrationArgument(const char *name, float &value) {
-  if (!server.hasArg(name)) return false;
-  const String text = server.arg(name);
+  if (!command.hasArg(name)) return false;
+  const String text = command.arg(name);
   if (text.length() == 0) return false;
   char *end = nullptr;
   value = strtof(text.c_str(), &end);
@@ -1557,7 +1491,7 @@ void handleMeasurementCalibration() {
     sendError(400, "Введите численные корректировки всех каналов");
     return;
   }
-  const String idle = server.arg("idle");
+  const String idle = command.arg("idle");
   if (idle.length()) {
     if (!readCalibrationArgument("idle", next.screenIdle)) {
       sendError(400, "Некорректный холостой ток");
@@ -1588,9 +1522,7 @@ bool screenCalibrationProtectionClear(uint32_t generation) {
   const bool clear = generation == protectionGeneration && !protectionLatched &&
       protectionIsrReasons == 0 && pendingProtectionIsrReasons == 0 &&
       (GPIO.status & BIT(INA_CRITICAL_PIN)) == 0 &&
-      (GPIO.status1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0 &&
-      (GPIO.in & BIT(INA_CRITICAL_PIN)) != 0 &&
-      (GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) != 0;
+      (GPIO.in & BIT(INA_CRITICAL_PIN)) != 0;
   portEXIT_CRITICAL(&protectionMux);
   return clear;
 }
@@ -1692,7 +1624,7 @@ void updateScreenCalibration() {
 }
 
 void recoverScreenCalibration() {
-  if (server.arg("confirm") != "1" || !screenCalibrationRecoveryAvailable || ampState != AMP_OFF ||
+  if (command.arg("confirm") != "1" || !screenCalibrationRecoveryAvailable || ampState != AMP_OFF ||
       pttCommandActive || digitalRead(PTT_MONITOR_PIN) == LOW || protectionLatched ||
       protectionIsrReasons != 0 || !measurements.anodeLimitReady()) {
     sendError(409, "Выключите усилитель и подтвердите проверку сохранённого значения");
@@ -1727,17 +1659,17 @@ void recoverScreenCalibration() {
 }
 
 void handleScreenCalibration() {
-  if (server.arg("action") == "recover") {
+  if (command.arg("action") == "recover") {
     recoverScreenCalibration();
     return;
   }
-  if (server.arg("action") == "cancel") {
+  if (command.arg("action") == "cancel") {
     screenCalibration.cancel();
     if (screenCalibrationRunning()) finishScreenCalibration();
     sendState();
     return;
   }
-  if (server.arg("action") != "start" || server.arg("noRf") != "1") {
+  if (command.arg("action") != "start" || command.arg("noRf") != "1") {
     sendError(400, "Подтвердите отсутствие входного ВЧ-сигнала");
     return;
   }
@@ -1902,102 +1834,21 @@ String protectionPeaksJson() {
 }
 
 // pcap/pvario/psw - положения из таблицы для текущей частоты
-void sendState() {
-  const Point *p = findPoint(currentFreqKhz);
-  String json = "{\"freq\":" + String(currentFreqKhz) + ",\"cap\":" + String(currentCap) +
-                ",\"vario\":" + String(currentVario) + ",\"sw\":" + String(currentSwitch) +
-                ",\"swmax\":" + String(SWITCH_POSITIONS) + ",\"swZero\":" + jsonBool(switchHomeKnown) +
-                ",\"swQueue\":" + String(switchQueueCount) + ",\"swQueueBusy\":" + jsonBool(switchBusy()) +
-                ",\"swError\":\"" + String(switchErrorText) + "\",\"tuning\":" + (tuningMode ? "true" : "false") +
-                ",\"saved\":" + (p && p->saved ? "true" : "false") +
-                ",\"pcap\":" + String(p ? p->cap : -1) + ",\"pvario\":" + String(p ? p->vario : -1) +
-                ",\"psw\":" + String(p ? p->sw : 0) + ",\"plf\":" + String(p ? p->lf : 0);
-  const char *reason = pttBlockReason();
-  portENTER_CRITICAL(&protectionMux);
-  const bool pttOutput = pttCommandActive;
-  portEXIT_CRITICAL(&protectionMux);
-  json += String(",\"amp\":\"") + ampStateName() + "\",\"remain\":" + String(ampRemainSeconds()) +
-          ",\"power\":" + jsonBool(relayPower) + ",\"soft\":" + jsonBool(relaySoftstart) +
-          ",\"ampStartPending\":" + jsonBool(ampStartPending) +
-          ",\"anodePsu\":" + jsonBool(relayAnodePsu) + ",\"anode\":" + jsonBool(relayHv) +
-          ",\"lf\":" + jsonBool(lfBoost) +
-          ",\"protect\":" + jsonBool(protectionInput.active) + ",\"protectLatched\":" + jsonBool(protectionLatched) +
-          ",\"pttAllowed\":" + jsonBool(reason == nullptr) +
-          ",\"pttOutput\":" + jsonBool(pttOutput) +
-          ",\"pttReason\":\"" + (reason ? reason : "") + "\"" +
-          ",\"servoCap\":" + String(servoCapPos) + ",\"servoVario\":" + String(servoVarioPos) +
-          ",\"servoSwitch\":" + String(servoSwitchPos) + ",\"swMoving\":" + jsonBool(switchMoving) +
-          ",\"swFailed\":" + jsonBool(switchFailed) +
-#if SWITCH_HOME_ENABLED
-          ",\"swHome\":" + jsonBool(switchHomeActive) + ",\"swHomeSearch\":" + jsonBool(switchHomeSearching) +
-          ",\"swHomeChecking\":" + jsonBool(switchHomeChecking) +
-          ",\"swHomeSampleKnown\":" + jsonBool(switchHomeSampleKnown) +
-          ",\"swHomeSteps\":" + String(switchHomeSearchedSteps) +
-          ",\"swHomeFailed\":" + jsonBool(switchHomeFailed) +
-#endif
-          ",\"capMoving\":" + jsonBool(capRetune.moving) + ",\"capFailed\":" + jsonBool(capRetune.failed) +
-          ",\"varioMoving\":" + jsonBool(varioRetune.moving) + ",\"varioFailed\":" + jsonBool(varioRetune.failed) +
-          ",\"api\":" + String(WWW_API_VERSION) + ",\"logsEnabled\":" + jsonBool(appLogEnabled()) +
-          ",\"control\":\"" + (controlMode == ControlMode::Automatic ? "auto" : "manual") + "\"";
-  json += ",\"radioPending\":" + String(pendingRadioFreqKhz) + ",\"radioFailed\":" + jsonBool(radioFrequencyFailed);
-  const AutoSelection selection = automaticSelection();
-  const TciStatus selectionTci = tciReadStatus();
-  const bool canSelect = ampState == AMP_READY && (controlMode == ControlMode::Manual ||
-      (tuningMode && pendingRadioRequest == 0 && selectionTci.link == TciLink::Connected &&
-       selectionTci.radio.runningKnown && selectionTci.radio.running && !transceiverTransmitting()));
-  const bool canEdit = ampState == AMP_READY && tuningMode && currentFreqKhz > 0 &&
-      (controlMode == ControlMode::Manual || automaticEditingAllowed());
-  json += ",\"autoTarget\":" + String(selection.index >= 0 ? points[selection.index].freqKhz : 0) +
-          ",\"canSelect\":" + jsonBool(canSelect) + ",\"canEdit\":" + jsonBool(canEdit);
-  const TciStatus tci = tciReadStatus();
-  const bool connected = tci.link == TciLink::Connected;
-  const bool dataValid = connected && (!tci.radio.runningKnown || tci.radio.running);
-  json += String(",\"tci\":{\"host\":\"") + tciSettings.host + "\",\"port\":" + String(tciSettings.port) +
-          ",\"enabled\":" + jsonBool(tciSettings.enabled) + ",\"link\":\"" + tciLinkName(tci.link) +
-          "\",\"running\":" + (connected && tci.radio.runningKnown ? jsonBool(tci.radio.running) : "null") +
-          ",\"frequency\":" + (dataValid && tci.radio.frequencyValid ? String(tci.radio.frequencyHz) : String("null")) +
-          ",\"modulation\":" + (dataValid && tci.radio.modulationValid ? String("\"") + tci.radio.modulation + "\"" : String("null")) + "}}";
-  const uint32_t measurementNow = millis();
-  json.remove(json.length() - 1);
-  json += String(",\"measurements\":{\"calibrationState\":") + String(static_cast<int>(screenCalibration.state())) +
-          ",\"calibrationError\":" + String(static_cast<int>(screenCalibration.error())) +
-          ",\"calibrationFault\":" + jsonBool(screenCalibrationStorageFault) +
-          ",\"calibrationRetry\":" + jsonBool(screenCalibrationRetryAvailable) +
-          ",\"calibrationRecovery\":" + (screenCalibrationRecoveryAvailable ? String(screenCalibrationRecovery.screenIdle, 3) : String("null")) +
-          ",\"configured\":" + jsonBool(measurements.configured()) +
-          ",\"ina226\":\"" + measurements.ina226Status() + "\",\"ina3221\":\"" + measurements.ina3221Status() +
-          "\",\"anodeMa\":" + measurementNumber(measurements.anode(), measurementNow, measurementCalibration.anodeOffset) +
-          ",\"screenRawMa\":" + measurementNumber(measurements.screenRaw(), measurementNow, measurementCalibration.screenOffset) +
-          ",\"gridMa\":" + measurementNumber(measurements.grid(), measurementNow, measurementCalibration.gridOffset) +
-          ",\"powerUa\":" + measurementNumber(measurements.powerMicroamps(), measurementNow, measurementCalibration.powerOffset) +
-          ",\"powerScale\":" + (isfinite(powerScale) && powerScale > 0.0f ? powerNumber(powerScale) : String("null")) +
-          ",\"powerW\":" + powerWattsNumber(measurements.powerMicroamps(), measurementNow) +
-          ",\"screenMa\":" + (measurementCalibration.idleValid ?
-              measurementNumber(measurements.screenRaw(), measurementNow, measurementCalibration.screenOffset - measurementCalibration.screenIdle) : String("null")) +
-          ",\"screenCalibrated\":" + jsonBool(measurementCalibration.idleValid) +
-          ",\"anodeLimitSet\":" + jsonBool(measurements.anodeLimitReady()) +
-          ",\"screenLimitSet\":" + jsonBool(measurements.screenLimitReady()) +
-          ",\"criticalStatus\":\"" + measurements.criticalStatus() + "\"" +
-          ",\"peaks\":" + protectionPeaksJson() +
-          ",\"criticalCauses\":" + String(criticalCauses) +
-          ",\"criticalUnknown\":" + jsonBool(criticalUnknown) +
-          ",\"anodeOffset\":" + String(measurementCalibration.anodeOffset, 3) +
-          ",\"screenOffset\":" + String(measurementCalibration.screenOffset, 3) +
-          ",\"gridOffset\":" + String(measurementCalibration.gridOffset, 3) +
-          ",\"powerOffset\":" + String(measurementCalibration.powerOffset, 3) +
-          ",\"screenIdle\":" + (measurementCalibration.idleValid ? String(measurementCalibration.screenIdle, 3) : String("null")) + "}}";
-  server.send(200, "application/json", json);
-}
+#include "StateSnapshot.inc"
 
 void sendError(int code, const char *message) {
-  appLogPrintf("HTTP %d %s: %s", code, server.uri().c_str(), message);
+  appLogPrintf("HTTP %d %s: %s", code, command.uri.c_str(), message);
+  command.reply(code, String("{\"error\":\"") + message + "\"}");
+}
+
+void sendHttpError(int code, const char *message) {
   server.send(code, "application/json", String("{\"error\":\"") + message + "\"}");
 }
 
 void handleLogs() {
   static char snapshot[LogBuffer::TextCapacity];
   if (!appLogSnapshot(snapshot)) {
-    sendError(503, "Журнал занят, повторите запрос");
+    sendHttpError(503, "Журнал занят, повторите запрос");
     return;
   }
   server.sendHeader("Cache-Control", "no-store");
@@ -2009,7 +1860,7 @@ void handleLogs() {
 }
 
 void handleLogging() {
-  const String value = server.arg("enabled");
+  const String value = command.arg("enabled");
   if (value != "0" && value != "1") {
     sendError(400, "Укажите enabled=0 или enabled=1");
     return;
@@ -2029,7 +1880,7 @@ void handleLogging() {
 }
 
 void handleControlMode() {
-  const String value = server.arg("mode");
+  const String value = command.arg("mode");
   if (value != "manual" && value != "auto") {
     sendError(400, "Укажите mode=manual или mode=auto");
     return;
@@ -2059,7 +1910,7 @@ void handleTciSettings() {
     return;
   }
   TciSettings settings;
-  if (!parseTciSettings(server.arg("host"), server.arg("port"), server.arg("enabled"), settings)) {
+  if (!parseTciSettings(command.arg("host"), command.arg("port"), command.arg("enabled"), settings)) {
     sendError(400, "Укажите IPv4-адрес компьютера и порт от 1 до 65535");
     return;
   }
@@ -2124,7 +1975,7 @@ void handleRoot() {
 void handleNotFound() {
   String uri = server.uri();
   if (uri.startsWith("/api/")) {
-    sendError(404, "нет такого метода");
+    sendHttpError(404, "нет такого метода");
     return;
   }
   String name = uri.substring(1);
@@ -2132,7 +1983,7 @@ void handleNotFound() {
     server.send(404, "text/plain; charset=utf-8", "Не найдено");
 }
 
-// Upload callbacks run while parsing, before WebServer middleware.
+// Upload callbacks run on core 0 while parsing. Read the ISR flag under its lock.
 bool flashBlockedDuringCalibration() {
   portENTER_CRITICAL(&protectionMux);
   const bool active = screenCalibrationTx;
@@ -2140,24 +1991,17 @@ bool flashBlockedDuringCalibration() {
   return active;
 }
 
-class PttRequestGuard : public Middleware {
-public:
-  bool run(WebServer &request, Callback next) override {
-    if (!flashBlockedDuringCalibration() || request.method() == HTTP_GET || request.method() == HTTP_HEAD)
-      return next();
-    const String uri = request.uri();
-    const bool writesFlash = uri == "/api/www" || uri == "/api/save" || uri == "/api/reset" ||
-        uri == "/api/points.csv" || uri == "/api/tci" || uri == "/api/control" || uri == "/api/logs";
-    const bool changesMeasurements = uri == "/api/measurements/calibration" || uri == "/api/measurements/power-calibration" || uri == "/api/protection/reset" ||
-        (uri == "/api/measurements/screen-calibration" && request.arg("action") != "cancel");
-    if (!writesFlash && !changesMeasurements) return next();
-    request.send(409, "application/json", "{\"error\":\"PTT active\"}");
-    return false;
-  }
-};
-PttRequestGuard pttRequestGuard;
+bool blockedByCalibration() {
+  if (!flashBlockedDuringCalibration()) return false;
+  const String &uri = command.uri;
+  const bool writesFlash = uri == "/api/save" || uri == "/api/reset" || uri == "/api/points.csv" ||
+      uri == "/api/tci" || uri == "/api/control" || uri == "/api/logs";
+  const bool changesMeasurements = uri == "/api/measurements/calibration" ||
+      uri == "/api/measurements/power-calibration" || uri == "/api/protection/reset" ||
+      (uri == "/api/measurements/screen-calibration" && command.arg("action") != "cancel");
+  return writesFlash || changesMeasurements;
+}
 
-// Загрузка файлов веб-страницы: каждый пишется во временный файл и подменяет старый
 void handleWwwUpload() {
   if (flashBlockedDuringCalibration()) {
     uploadError = "загрузка недоступна во время калибровки";
@@ -2198,9 +2042,9 @@ void handleWwwUpload() {
 
 void handleWwwDone() {
   if (uploadError.length() > 0)
-    sendError(400, uploadError.c_str());
+    sendHttpError(400, uploadError.c_str());
   else if (uploadCount == 0)
-    sendError(400, "файлы не получены");
+    sendHttpError(400, "файлы не получены");
   else
     server.send(200, "application/json", "{\"files\":" + String(uploadCount) + "}");
   appLogPrintf("www upload: %d files %s\n", uploadCount, uploadError.c_str());
@@ -2210,7 +2054,14 @@ void handleWwwDone() {
 
 // on=1 - включить тестовый запрос PTT усилителя при разрешённой передаче,
 // keep=1 - подтверждение от страницы, on=0 - закончить
+void snapshotTable() {
+  tableCount = pointsCount;
+  memcpy(tableSnapshot, points, tableCount * sizeof(Point));
+  command.result = command.uri == "/api/table" ? ControlExchange::Result::Table : ControlExchange::Result::Csv;
+}
+
 void handleTable() {
+  int index = 0;
   String json = "[";
   for (int i = 0; i < BANDS_COUNT; i++) {
     const Band &b = BANDS[i];
@@ -2218,9 +2069,8 @@ void handleTable() {
       json += ",";
     json += "{\"name\":\"" + String(b.name) + "\",\"points\":[";
     for (int f = b.fromKhz; f <= b.toKhz; f += TUNE_STEP_KHZ) {
-      const Point *p = findPoint(f);
-      if (!p)
-        break;
+      if (index >= tableCount || tableSnapshot[index].freqKhz != f) break;
+      const Point *p = &tableSnapshot[index++];
       if (f != b.fromKhz)
         json += ",";
       json += "[" + String(f) + "," + String(p->cap) + "," + String(p->vario) + "," + (p->saved ? "1" : "0") + "," + String(p->sw) + "," + String(p->lf) + "]";
@@ -2240,7 +2090,7 @@ void handleSelect() {
     sendError(409, "идёт включение усилителя, управление заблокировано");
     return;
   }
-  int freq = server.arg("freq").toInt();
+  int freq = command.arg("freq").toInt();
   const Point *p = findPoint(freq);
   if (!p) {
     sendError(400, "неизвестная частота");
@@ -2284,11 +2134,11 @@ void handleSelect() {
 }
 
 void handleMode() {
-  if (server.arg("tuning").toInt() == 0)
+  if (command.arg("tuning").toInt() == 0)
     cancelRadioFrequency();
-  if (tuningMode && server.arg("tuning").toInt() == 0 && controlMode == ControlMode::Automatic)
+  if (tuningMode && command.arg("tuning").toInt() == 0 && controlMode == ControlMode::Automatic)
     autoAppliedFreqKhz = 0;
-  tuningMode = server.arg("tuning").toInt() != 0;
+  tuningMode = command.arg("tuning").toInt() != 0;
   appLogPrintf("tuning mode %s\n", tuningMode ? "on" : "off");
   sendState();
 }
@@ -2311,7 +2161,7 @@ void handleMove() {
     sendError(409, "частота не выбрана");
     return;
   }
-  if (server.hasArg("freq") && server.arg("freq").toInt() != currentFreqKhz) {
+  if (command.hasArg("freq") && command.arg("freq").toInt() != currentFreqKhz) {
     sendError(409, "ячейка уже изменилась, повторите настройку");
     return;
   }
@@ -2319,29 +2169,29 @@ void handleMove() {
     sendError(409, "дождитесь выбора ячейки по TCI и окончания перестройки");
     return;
   }
-  int cap = server.hasArg("cap") ? server.arg("cap").toInt() : currentCap;
-  int vario = server.hasArg("vario") ? server.arg("vario").toInt() : currentVario;
+  int cap = command.hasArg("cap") ? command.arg("cap").toInt() : currentCap;
+  int vario = command.hasArg("vario") ? command.arg("vario").toInt() : currentVario;
   int switchPosition = 0;
-  if (server.hasArg("sw")) {
-    switchPosition = server.arg("sw").toInt();
+  if (command.hasArg("sw")) {
+    switchPosition = command.arg("sw").toInt();
     if (switchPosition < 1 || switchPosition > SWITCH_POSITIONS) {
       sendError(400, "нет такого положения БМЗ");
       return;
     }
   }
   bool boost = lfBoost;
-  if (server.hasArg("lf")) {
+  if (command.hasArg("lf")) {
     if (transceiverTransmitting()) {
       sendError(409, "отпустите PTT перед переключением подстёжки НЧ");
       return;
     }
-    boost = server.arg("lf").toInt() != 0;
+    boost = command.arg("lf").toInt() != 0;
   }
   if (switchPosition > 0 && !setSwitch(switchPosition)) {
     sendError(429, "очередь команд БМЗ заполнена");
     return;
   }
-  if (server.hasArg("cap") || server.hasArg("vario"))
+  if (command.hasArg("cap") || command.hasArg("vario"))
     cancelRetune();
   setLfBoost(boost);
   moveServos(cap, vario);
@@ -2350,7 +2200,7 @@ void handleMove() {
 
 // Запоминает текущие положения сервоприводов и БМЗ для выбранной частоты
 void handleSave() {
-  if (server.hasArg("freq") && server.arg("freq").toInt() != currentFreqKhz) {
+  if (command.hasArg("freq") && command.arg("freq").toInt() != currentFreqKhz) {
     sendError(409, "ячейка уже изменилась, повторите сохранение");
     return;
   }
@@ -2389,7 +2239,7 @@ void handleSave() {
 
 // Удаляет сохранённую настройку выбранной частоты, сервоприводы не двигает
 void handleReset() {
-  if (server.hasArg("freq") && server.arg("freq").toInt() != currentFreqKhz) {
+  if (command.hasArg("freq") && command.arg("freq").toInt() != currentFreqKhz) {
     sendError(409, "ячейка уже изменилась, повторите сброс");
     return;
   }
@@ -2432,7 +2282,7 @@ void handleImport() {
   static Point previous[MAX_POINTS];
   memcpy(previous, points, sizeof(points));
   buildPoints();
-  String text = server.arg("plain");
+  String text = command.arg("plain");
   int loaded = 0;
   int start = 0;
   while (start < (int)text.length()) {
@@ -2455,15 +2305,15 @@ void handleImport() {
   }
   appLogPrintf("imported %d points\n", loaded);
   autoAppliedFreqKhz = 0;
-  server.send(200, "application/json", "{\"loaded\":" + String(loaded) + "}");
+  command.reply(200, "{\"loaded\":" + String(loaded) + "}");
 }
 
 void handlePower() {
-  if (server.hasArg("force")) {
+  if (command.hasArg("force")) {
     sendError(400, "Параметр force больше не поддерживается");
     return;
   }
-  if (server.arg("on").toInt() != 0) {
+  if (command.arg("on").toInt() != 0) {
     if (ampState == AMP_COOLING) {
       sendError(409, "Включение недоступно во время охлаждения");
       return;
@@ -2492,34 +2342,29 @@ void handleProtectionReset() {
     sendError(409, "событие защиты ещё не обработано");
     return;
   }
-  if (protectionInput.active || digitalRead(INPUT_PROTECTION_PIN) == INPUT_ACTIVE_LEVEL ||
-      digitalRead(INA_CRITICAL_PIN) == LOW) {
+  if (digitalRead(INA_CRITICAL_PIN) == LOW) {
     sendError(409, "сигнал защиты ещё активен");
     return;
   }
-  if ((criticalCauses & ~PROTECTION_CAUSE_GPIO43) != 0 || criticalUnknown) {
-    const MeasurementValue anode = measurements.anode();
-    const MeasurementValue screen = measurements.screenRaw();
-    const uint32_t now = millis();
-    if (!measurements.anodeLimitReady() || !anode.valid || now - anode.sampledAt > 500 ||
-        (measurementCalibration.idleValid && (!measurements.screenLimitReady() ||
-         !screen.valid || now - screen.sampledAt > 500))) {
-      sendError(409, "нет достоверных данных датчиков для сброса");
-      return;
-    }
-    if (anode.value + measurementCalibration.anodeOffset > 900.0f ||
-        (measurementCalibration.idleValid && screen.value + measurementCalibration.screenOffset -
-         measurementCalibration.screenIdle >= 70.0f)) {
-      sendError(409, "ток всё ещё выше порога защиты");
-      return;
-    }
+  const MeasurementValue anode = measurements.anode();
+  const MeasurementValue screen = measurements.screenRaw();
+  const uint32_t now = millis();
+  if (!measurements.anodeLimitReady() || !anode.valid || now - anode.sampledAt > 500 ||
+      (measurementCalibration.idleValid && (!measurements.screenLimitReady() ||
+       !screen.valid || now - screen.sampledAt > 500))) {
+    sendError(409, "нет достоверных данных датчиков для сброса");
+    return;
+  }
+  if (anode.value + measurementCalibration.anodeOffset > 900.0f ||
+      (measurementCalibration.idleValid && screen.value + measurementCalibration.screenOffset -
+       measurementCalibration.screenIdle >= 70.0f)) {
+    sendError(409, "ток всё ещё выше порога защиты");
+    return;
   }
   portENTER_CRITICAL(&protectionMux);
   if (protectionGeneration != resetGeneration || pendingProtectionIsrReasons != 0 ||
       (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
-      (GPIO.status1.val & BIT(INPUT_PROTECTION_PIN - 32)) != 0 ||
-      (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0 ||
-      (GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0) {
+      (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0) {
     portEXIT_CRITICAL(&protectionMux);
     sendError(409, "новое событие защиты во время сброса");
     return;
@@ -2538,9 +2383,7 @@ void handleProtectionReset() {
   const bool newEvent = protectionGeneration != resetGeneration ||
     pendingProtectionIsrReasons != 0 || protectionIsrReasons != 0 ||
     (GPIO.status & BIT(INA_CRITICAL_PIN)) != 0 ||
-    (GPIO.status1.val & BIT(INPUT_PROTECTION_PIN - 32)) != 0 ||
-    (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0 ||
-    (GPIO.in1.val & BIT(INPUT_PROTECTION_PIN - 32)) == 0;
+    (GPIO.in & BIT(INA_CRITICAL_PIN)) == 0;
   portEXIT_CRITICAL(&protectionMux);
   if (newEvent) {
     protectionLatched = true;
@@ -2590,7 +2433,7 @@ void handleSwitchJog() {
     sendError(409, "идёт включение усилителя, управление заблокировано");
     return;
   }
-  const String dir = server.arg("dir");
+  const String dir = command.arg("dir");
   if (dir != "next" && dir != "prev") {
     sendError(400, "укажите dir=next или dir=prev");
     return;
@@ -2638,14 +2481,14 @@ void handleServoScan() {
   }
   json += "]}";
   appLogPrintf("servo scan: %d found\n", found);
-  server.send(200, "application/json", json);
+  command.reply(200, json);
 }
 
 // Сервис: меняет ID привода (номер хранится в EEPROM привода)
 void handleServoId() {
-  int from = server.arg("from").toInt();
-  int to = server.arg("to").toInt();
-  if (!server.hasArg("from") || !server.hasArg("to") || from < 0 || from > STS_MAX_ID || to < 0 || to > STS_MAX_ID) {
+  int from = command.arg("from").toInt();
+  int to = command.arg("to").toInt();
+  if (!command.hasArg("from") || !command.hasArg("to") || from < 0 || from > STS_MAX_ID || to < 0 || to > STS_MAX_ID) {
     sendError(400, "ID должен быть от 0 до 253");
     return;
   }
@@ -2669,7 +2512,7 @@ void handleServoId() {
     return;
   }
   appLogPrintf("servo ID %d -> %d\n", from, to);
-  server.send(200, "application/json", "{\"id\":" + String(to) + "}");
+  command.reply(200, "{\"id\":" + String(to) + "}");
 }
 
 #if USE_ETHERNET
@@ -2726,6 +2569,10 @@ void setupNetwork() {
 }
 #endif
 
+#include "HttpDispatch.inc"
+
+static_assert(ARDUINO_RUNNING_CORE == 1, "Amplifier control requires Arduino loop on core 1");
+
 void setup() {
   Serial.begin(115200);
 #if ARDUINO_USB_CDC_ON_BOOT
@@ -2743,9 +2590,7 @@ void setup() {
     setRelay(pin, false);
   }
   pinMode(INA_CRITICAL_PIN, INPUT_PULLUP);
-  pinMode(protectionInput.pin, INPUT_PULLUP);
   protectionLatched = true;
-  protectionInput.raw = protectionInput.active = digitalRead(protectionInput.pin) == INPUT_ACTIVE_LEVEL;
   if (!initializeCriticalProtectionInterrupts())
     appLogPrintf("protection: GPIO ISR setup failed; outputs remain inhibited");
   screenCalibrationTimerReady = initializeScreenCalibrationTimer();
@@ -2788,41 +2633,9 @@ void setup() {
   if (!tciAvailable)
     appLogPrintf("TCI: could not create task or queues");
 
-  if (LittleFS.begin(true))
-    appLogPrintf("LittleFS: %u of %u bytes used\n", (unsigned)LittleFS.usedBytes(), (unsigned)LittleFS.totalBytes());
-  else
-    appLogPrintf("LittleFS mount failed");
-
-  server.addMiddleware(&pttRequestGuard);
-  server.on("/", HTTP_GET, handleRoot);
-  server.on("/api/www", HTTP_POST, handleWwwDone, handleWwwUpload);
-  server.onNotFound(handleNotFound);
-  server.on("/api/table", HTTP_GET, handleTable);
-  server.on("/api/state", HTTP_GET, sendState);
-  server.on("/api/tci", HTTP_POST, handleTciSettings);
-  server.on("/api/control", HTTP_POST, handleControlMode);
-  server.on("/api/logs", HTTP_GET, handleLogs);
-  server.on("/api/logs", HTTP_POST, handleLogging);
-  server.on("/api/logs/download", HTTP_GET, handleLogs);
-  server.on("/api/select", HTTP_POST, handleSelect);
-  server.on("/api/mode", HTTP_POST, handleMode);
-  server.on("/api/move", HTTP_POST, handleMove);
-  server.on("/api/save", HTTP_POST, handleSave);
-  server.on("/api/reset", HTTP_POST, handleReset);
-  server.on("/api/points.csv", HTTP_GET, handleExport);
-  server.on("/api/points.csv", HTTP_POST, handleImport);
-  server.on("/api/power", HTTP_POST, handlePower);
-  server.on("/api/protection/reset", HTTP_POST, handleProtectionReset);
-  server.on("/api/measurements/calibration", HTTP_POST, handleMeasurementCalibration);
-  server.on("/api/measurements/power-calibration", HTTP_POST, handlePowerCalibration);
-  server.on("/api/measurements/screen-calibration", HTTP_POST, handleScreenCalibration);
-  server.on("/api/servo/scan", HTTP_POST, handleServoScan);
-  server.on("/api/servo/id", HTTP_POST, handleServoId);
-  server.on("/api/switch/zero", HTTP_POST, handleSwitchZero);
-  server.on("/api/switch/home", HTTP_POST, handleSwitchHome);
-  server.on("/api/switch/jog", HTTP_POST, handleSwitchJog);
-  server.begin();
-  appLogPrintf("HTTP: server ready on port 80");
+  if (!command.begin() ||
+      xTaskCreatePinnedToCore(runHttp, "http", 12288, nullptr, 1, nullptr, 0) != pdPASS)
+    appLogPrintf("HTTP: could not initialize command queue or task");
 }
 
 void loop() {
@@ -2838,5 +2651,5 @@ void loop() {
   pollServos();
   updateSwitch();
   updateRetune();
-  server.handleClient();
+  command.processOne();
 }

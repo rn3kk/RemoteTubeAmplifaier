@@ -7,6 +7,7 @@ import tempfile
 
 root = Path(__file__).resolve().parent.parent
 source = (root / 'esp32-backend/esp32-backend.ino').read_text()
+source += (root / 'esp32-backend/StateSnapshot.inc').read_text()
 
 def extract(name):
     match = re.search(r'(?m)^(?:void|bool|String) ' + name + r'\([^;]*?\)\s*\{', source)
@@ -21,7 +22,7 @@ def extract(name):
     raise AssertionError(name)
 
 assert re.search(r'WWW_API_VERSION\s*=\s*18\s*;', source)
-assert 'server.on("/api/measurements/power-calibration", HTTP_POST, handlePowerCalibration)' in source
+assert 'server.on("/api/measurements/power-calibration", HTTP_POST, dispatch<handlePowerCalibration>)' in (root / "esp32-backend/HttpDispatch.inc").read_text()
 assert '"/api/measurements/power-calibration" || uri == "/api/protection/reset"' in source
 assert '\\"powerScale\\"' in source and '\\"powerW\\"' in source
 functions = '\n'.join(extract(name) for name in ['readCalibrationArgument', 'loadPowerScale', 'handlePowerCalibration', 'powerNumber', 'powerWattsNumber'])
@@ -48,7 +49,7 @@ struct Server {
  std::map<std::string, std::string> args;
  bool hasArg(const char *name) { return args.count(name) != 0; }
  String arg(const char *name) { return String(args[name].c_str()); }
-} server;
+} command;
 struct Store {
  float value = 0;
  size_t length = 0;
@@ -82,7 +83,7 @@ int main() {
  prefs.value = INFINITY; loadPowerScale(); assert(std::isnan(powerScale));
  prefs.value = 10; prefs.shortRead = true; loadPowerScale(); assert(std::isnan(powerScale)); prefs.shortRead = false;
  loadPowerScale(); assert(powerScale == 10);
- server.args = {{"referenceUa", "100"}, {"referenceW", "1000"}};
+ command.args = {{"referenceUa", "100"}, {"referenceW", "1000"}};
  handlePowerCalibration(); assert(status == 200 && powerScale == 10 && prefs.value == 10);
  MeasurementValue v = {true, 98, 100}; measurementCalibration.powerOffset = 2;
  assert(std::strtof(powerWattsNumber(v, 1100).c_str(), nullptr) == 1000);
@@ -91,11 +92,11 @@ int main() {
  v.valid = false; assert(std::string(powerWattsNumber(v, 100).c_str()) == "null");
  v.valid = true; v.value = std::numeric_limits<float>::max(); powerScale = 10;
  assert(std::string(powerWattsNumber(v, 100).c_str()) == "null");
- server.args["referenceUa"] = "0"; handlePowerCalibration(); assert(status == 400);
- server.args["referenceUa"] = "nan"; handlePowerCalibration(); assert(status == 400);
- server.args["referenceUa"] = "1e-40"; server.args["referenceW"] = "1e38"; handlePowerCalibration(); assert(status == 400);
- server.args["referenceUa"] = "1e38"; server.args["referenceW"] = "1e-40"; handlePowerCalibration(); assert(status == 400);
- server.args["referenceUa"] = "100"; server.args["referenceW"] = "1000";
+ command.args["referenceUa"] = "0"; handlePowerCalibration(); assert(status == 400);
+ command.args["referenceUa"] = "nan"; handlePowerCalibration(); assert(status == 400);
+ command.args["referenceUa"] = "1e-40"; command.args["referenceW"] = "1e38"; handlePowerCalibration(); assert(status == 400);
+ command.args["referenceUa"] = "1e38"; command.args["referenceW"] = "1e-40"; handlePowerCalibration(); assert(status == 400);
+ command.args["referenceUa"] = "100"; command.args["referenceW"] = "1000";
  running = true; handlePowerCalibration(); assert(status == 409); running = false;
  screenCalibrationTx = true; handlePowerCalibration(); assert(status == 409); screenCalibrationTx = false;
  measurements.pending = true; handlePowerCalibration(); assert(status == 409); measurements.pending = false;
@@ -103,7 +104,7 @@ int main() {
  prefs.failWrite = true; handlePowerCalibration(); assert(status == 500 && std::isnan(powerScale)); prefs.failWrite = false;
  prefs.wrongRead = true; handlePowerCalibration(); assert(status == 500 && std::isnan(powerScale)); prefs.wrongRead = false;
  prefs.shortRead = true; handlePowerCalibration(); assert(status == 500 && std::isnan(powerScale)); prefs.shortRead = false;
- server.args["referenceUa"] = "1e20"; server.args["referenceW"] = "1"; handlePowerCalibration();
+ command.args["referenceUa"] = "1e20"; command.args["referenceW"] = "1"; handlePowerCalibration();
  assert(status == 200 && std::strtof(powerNumber(powerScale).c_str(), nullptr) > 0);
 }
 '''

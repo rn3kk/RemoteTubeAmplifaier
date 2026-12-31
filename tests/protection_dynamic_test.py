@@ -43,7 +43,7 @@ def extract_function(source, name):
     raise RuntimeError("unclosed production function: " + name)
 
 source = SOURCE.read_text(encoding="utf-8")
-names = ["releasePttCommand", "criticalProtectionISR", "externalProtectionISR", "pttMonitorISR",
+names = ["releasePttCommand", "criticalProtectionISR", "pttMonitorISR",
          "initializeCriticalProtectionInterrupts", "setRelay",
          "updateCriticalProtection", "handleProtectionReset"]
 functions = "\n\n".join(extract_function(source, name) for name in names)
@@ -92,7 +92,7 @@ struct GpioBank {
   Nested out1_w1ts{{&outputHigh,32,false}}, out1_w1tc{{&outputHigh,32,true}};
 } GPIO;
 void criticalProtectionISR(void *);
-void externalProtectionISR(void *);
+void criticalProtectionISR(void *);
 void setPin(int pin, int level) {
   pinLevel[pin] = level;
   uint32_t bit = BIT(pin >= 32 ? pin - 32 : pin);
@@ -100,12 +100,12 @@ void setPin(int pin, int level) {
   else { if (level == LOW) GPIO.in1.val &= ~bit; else GPIO.in1.val |= bit; }
 }
 #define portENTER_CRITICAL(mux) ((void)(mux))
-#define portEXIT_CRITICAL(mux) do { (void)(mux); ++criticalExitCount; if (injectOnCriticalExit == criticalExitCount) { setPin(43, LOW); GPIO.status1.val |= BIT(11); externalProtectionISR(nullptr); } } while (0)
+#define portEXIT_CRITICAL(mux) do { (void)(mux); ++criticalExitCount; if (injectOnCriticalExit == criticalExitCount) { setPin(16, LOW); GPIO.status |= BIT(16); criticalProtectionISR(nullptr); } } while (0)
 #define portENTER_CRITICAL_ISR(mux) ((void)(mux))
 #define portEXIT_CRITICAL_ISR(mux) ((void)(mux))
 const int RELAY_ACTIVE_LEVEL = LOW, RELAY_PTT_AVAILABLE_PIN = 15;
 const int RELAY_3000V_TO_TUBE_PIN = 42, INA_CRITICAL_PIN = 16;
-const int INPUT_PROTECTION_PIN = 43, INPUT_ACTIVE_LEVEL = LOW, PTT_MONITOR_PIN = 17;
+const int PTT_MONITOR_PIN = 17;
 const uint32_t POWER_HISTORY_ON = 1, POWER_HISTORY_COOLING = 2;
 bool pttMonitorReady = true, powerHistoryStorageOk = true, powerHistoryValid = true;
 volatile bool screenCalibrationTx=false, screenCalibrationTimedOut=false, screenCalibrationInputInterrupted=false;
@@ -115,27 +115,25 @@ uint32_t powerHistoryFlags = POWER_HISTORY_ON | POWER_HISTORY_COOLING;
 volatile bool pttCommandActive = false, pttCommandStarted = false, pttCommandEnded = false;
 volatile uint64_t pttCommandEndUs = 0;
 int64_t esp_timer_get_time() { return static_cast<int64_t>(mockNow) * 1000; }
-const uint8_t PROTECTION_CAUSE_CRITICAL_GPIO = 0x01, PROTECTION_CAUSE_EXTERNAL_GPIO = 0x02;
-const uint16_t PROTECTION_CAUSE_GPIO16 = 1u << 14, PROTECTION_CAUSE_GPIO43 = 1u << 15;
+const uint8_t PROTECTION_CAUSE_CRITICAL_GPIO = 0x01;
+const uint16_t PROTECTION_CAUSE_GPIO16 = 1u << 14;
 bool protectionLatched = false, criticalUnknown = false, protectionInterruptsReady = false;
 uint16_t criticalCauses = 0;
 volatile uint64_t firstTripUs=0;
 struct PeakMock { bool cleared=false; void clear(){cleared=true;} } protectionPeaks;
 volatile uint8_t protectionIsrReasons = 0, pendingProtectionIsrReasons = 0;
 volatile uint32_t protectionGeneration = 0;
-struct Input { int pin; uint32_t debounceMs; bool active; bool raw; uint32_t since; };
-Input protectionInput = {INPUT_PROTECTION_PIN,50,false,false,0};
 esp_err_t gpio_install_isr_service(int) { return failInstall ? ESP_FAIL : ESP_OK; }
 esp_err_t gpio_set_intr_type(gpio_num_t,int) { return ESP_OK; }
 esp_err_t gpio_isr_handler_add(gpio_num_t pin,gpio_isr_t isr,void *) {
   if (pin == failHandlerPin) return ESP_FAIL;
   if (pin == INA_CRITICAL_PIN) registered16 = isr;
-  if (pin == INPUT_PROTECTION_PIN) registered43 = isr;
+  if (pin == 43) registered43 = isr;
   return ESP_OK;
 }
 esp_err_t gpio_isr_handler_remove(gpio_num_t pin) {
   if (pin == INA_CRITICAL_PIN) registered16 = nullptr;
-  if (pin == INPUT_PROTECTION_PIN) registered43 = nullptr;
+  if (pin == 43) registered43 = nullptr;
   return ESP_OK;
 }
 esp_err_t gpio_intr_disable(gpio_num_t) { return ESP_OK; }
@@ -200,35 +198,35 @@ static void testActiveStartupAndFailure() {
   resetState(); setPin(16,LOW); setPin(43,LOW);
   assert(initializeCriticalProtectionInterrupts());
   assert(isOff(15) && isOff(42) && protectionLatched);
-  assert((protectionIsrReasons & 3)==3);
+  assert(protectionIsrReasons==1);
   resetState(); failInstall=true;
   assert(!initializeCriticalProtectionInterrupts());
   assert(criticalUnknown && protectionLatched && !protectionInterruptsReady);
   assert(!setRelay(15,true) && !setRelay(42,true));
   assert(isOff(15) && isOff(42));
-  resetState(); failHandlerPin=43;
+  resetState(); failHandlerPin=16;
   assert(!initializeCriticalProtectionInterrupts());
   assert(criticalUnknown && protectionLatched && !protectionInterruptsReady);
 }
 static void testRepeatedEventsAndCauses() {
   resetState(); assert(initializeCriticalProtectionInterrupts());
-  assert(registered16 && registered43);
+  assert(registered16 && !registered43);
   setPin(16,LOW); setPin(43,LOW);
   GPIO.status |= BIT(16); GPIO.status1.val |= BIT(11);
-  mockNow=123; registered16(nullptr); mockNow=150; registered43(nullptr); registered43(nullptr);
+  mockNow=123; registered16(nullptr); mockNow=150; registered16(nullptr); registered16(nullptr);
   assert(firstTripUs==123000);
   assert(isOff(15) && isOff(42) && protectionGeneration==3);
-  assert((protectionIsrReasons&3)==3);
+  assert(protectionIsrReasons==1);
   updateCriticalProtection();
-  assert((criticalCauses&(PROTECTION_CAUSE_GPIO16|PROTECTION_CAUSE_GPIO43)) ==
-         (PROTECTION_CAUSE_GPIO16|PROTECTION_CAUSE_GPIO43));
+  assert((criticalCauses&(PROTECTION_CAUSE_GPIO16)) ==
+         (PROTECTION_CAUSE_GPIO16));
   assert(pendingProtectionIsrReasons==0);
   setPin(16,HIGH); setPin(43,HIGH);
   GPIO.status=0; GPIO.status1.val=0;
   updateCriticalProtection();
   assert(protectionLatched && isOff(15) && isOff(42));
-  assert((criticalCauses&(PROTECTION_CAUSE_GPIO16|PROTECTION_CAUSE_GPIO43)) ==
-         (PROTECTION_CAUSE_GPIO16|PROTECTION_CAUSE_GPIO43));
+  assert((criticalCauses&(PROTECTION_CAUSE_GPIO16)) ==
+         (PROTECTION_CAUSE_GPIO16));
 }
 static void testResetRaceCannotEnergize() {
   resetState(); assert(initializeCriticalProtectionInterrupts());
@@ -240,15 +238,19 @@ static void testResetRaceCannotEnergize() {
   injectOnCriticalExit=3;
   handleProtectionReset();
   assert(isOff(15) && isOff(42) && outputLowWrites==0);
-  assert((protectionIsrReasons&PROTECTION_CAUSE_EXTERNAL_GPIO)!=0);
+  assert((protectionIsrReasons&PROTECTION_CAUSE_CRITICAL_GPIO)!=0);
   assert(pendingProtectionIsrReasons!=0);
   assert(!relayHv && !relayPttAvailable);
   updateCriticalProtection();
-  assert(protectionLatched && (criticalCauses&PROTECTION_CAUSE_GPIO43));
+  assert(protectionLatched && (criticalCauses&PROTECTION_CAUSE_GPIO16));
   assert(isOff(15) && isOff(42));
 }
 static void testPttRequestAndDurableMarker() {
   resetState(); assert(initializeCriticalProtectionInterrupts());
+  setPin(43, LOW);
+  GPIO.status1.val = BIT(11);
+  updateCriticalProtection();
+  assert(!registered43 && !protectionLatched && setRelay(42,true));
   powerHistoryFlags=POWER_HISTORY_ON;
   assert(!setRelay(15,true) && isOff(15));
   powerHistoryFlags=POWER_HISTORY_ON | POWER_HISTORY_COOLING;

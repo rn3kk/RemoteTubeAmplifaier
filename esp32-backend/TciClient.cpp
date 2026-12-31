@@ -183,7 +183,7 @@ bool tciBegin(const TciSettings &settings) {
     frequencyQueue = nullptr;
     return false;
   }
-  taskReady = xTaskCreate(runTci, "tci", 6144, nullptr, 1, nullptr) == pdPASS;
+  taskReady = xTaskCreatePinnedToCore(runTci, "tci", 6144, nullptr, 1, nullptr, 0) == pdPASS;
   if (!taskReady) {
     vQueueDelete(configurationQueue);
     vQueueDelete(statusQueue);

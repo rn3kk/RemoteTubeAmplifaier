@@ -91,7 +91,7 @@ async function main(){
   const reason = el('measurement-reason');
   state.protectLatched = true;
   el('bar-anode').style = {};
-  state.measurements = {criticalCauses: 0x8000, anodeMa: 5, screenMa: 4, powerUa: 2, powerScale: 10,
+  state.measurements = {criticalCauses: 0x4000, anodeMa: 5, screenMa: 4, powerUa: 2, powerScale: 10,
     peaks: {windowMs: 250, anodeMa: 950, gridMa: -0.875, screenMa: null, powerUa: 98, powerW: 980}};
   refresh(); await settle();
   assert.equal(el('trip-peaks').hidden, false);
@@ -104,15 +104,11 @@ async function main(){
   assert.equal(el('power-raw-current').textContent, '2.0');
   state.measurements.anodeMa = 10;
   refresh(); await settle();
-  assert.match(reason.textContent, /штатная защита усилителя .*GPIO43/);
-  assert.doesNotMatch(reason.textContent, /GPIO16|не проверены/);
-  state.measurements.criticalCauses = 0x4000;
-  refresh(); await settle();
   assert.match(reason.textContent, /CRITICAL INA3221 .*GPIO16/);
   assert.doesNotMatch(reason.textContent, /GPIO43/);
-  state.measurements.criticalCauses = 0xc380;
+  state.measurements.criticalCauses = 0x4380;
   refresh(); await settle();
-  assert.match(reason.textContent, /GPIO43.*GPIO16.*анод.*вторая сетка.*канал мощности/);
+  assert.match(reason.textContent, /GPIO16.*анод.*вторая сетка.*канал мощности/);
   online = false;
   refresh(); await settle();
   assert.match(reason.textContent, /Нет связи/);

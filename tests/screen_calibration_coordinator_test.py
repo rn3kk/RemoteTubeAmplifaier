@@ -45,7 +45,7 @@ def extract_function(source, name):
 
 
 source = SOURCE.read_text(encoding="utf-8")
-names = ["releasePttCommand", "externalProtectionISR", "screenCalibrationTimerISR", "setRelay",
+names = ["releasePttCommand", "criticalProtectionISR", "screenCalibrationTimerISR", "setRelay",
          "setScreenCalibrationPending", "loadMeasurementCalibration", "screenCalibrationProtectionClear", "screenCalibrationRunning",
          "releaseScreenCalibrationPtt", "finishScreenCalibration", "updateScreenCalibration", "recoverScreenCalibration",
          "handleScreenCalibration"]
@@ -110,9 +110,9 @@ void digitalWrite(int pin, int level) {
 }
 
 const int RELAY_ACTIVE_LEVEL=LOW, RELAY_PTT_AVAILABLE_PIN=15, RELAY_3000V_TO_TUBE_PIN=42;
-const int INA_CRITICAL_PIN=16, INPUT_PROTECTION_PIN=43, INPUT_ACTIVE_LEVEL=LOW, PTT_MONITOR_PIN=17;
+const int INA_CRITICAL_PIN=16, PTT_MONITOR_PIN=17;
 const uint32_t POWER_HISTORY_ON=1, POWER_HISTORY_COOLING=2;
-const uint8_t PROTECTION_CAUSE_EXTERNAL_GPIO=2;
+const uint8_t PROTECTION_CAUSE_CRITICAL_GPIO=1;
 bool protectionInterruptsReady=true, protectionLatched=false, criticalUnknown=false;
 volatile uint64_t firstTripUs=0;
 volatile uint8_t protectionIsrReasons=0, pendingProtectionIsrReasons=0;
@@ -143,7 +143,7 @@ struct String {
 struct MockServer {
   String action, noRf;
   String arg(const char *key) const { return std::strcmp(key,"action")==0 ? action : noRf; }
-} server;
+} command;
 int sendErrors=0, sendStates=0;
 void sendError(int, const char *) { ++sendErrors; }
 void sendState() { ++sendStates; }
@@ -197,7 +197,7 @@ struct MockPreferences {
 } prefs;
 
 void releasePttCommand();
-void externalProtectionISR(void *);
+void criticalProtectionISR(void *);
 bool screenCalibrationTimerISR(gptimer_handle_t, const gptimer_alarm_event_data_t *, void *);
 bool setRelay(int,bool);
 bool setScreenCalibrationPending(bool);
@@ -215,14 +215,14 @@ void updateCriticalProtection() { if (protectionIsrReasons || pendingProtectionI
 tests = r"""
 static void resetState() {
   nowUs=1000000; mockMillis=1000; GPIO.in=0; GPIO.in1.val=0; GPIO.status=0; GPIO.status1.val=0; GPIO.output=0;
-  setPin(PTT_MONITOR_PIN,HIGH); setPin(INA_CRITICAL_PIN,HIGH); setPin(INPUT_PROTECTION_PIN,HIGH);
+  setPin(PTT_MONITOR_PIN,HIGH); setPin(INA_CRITICAL_PIN,HIGH);
   protectionInterruptsReady=true; protectionLatched=false; criticalUnknown=false; protectionIsrReasons=0; pendingProtectionIsrReasons=0; protectionGeneration=0;
   pttMonitorReady=true; powerHistoryStorageOk=true; powerHistoryValid=true; powerHistoryFlags=POWER_HISTORY_ON|POWER_HISTORY_COOLING;
   pttCommandActive=false; pttCommandStarted=false; pttCommandEnded=false; pttCommandEndUs=0;
   screenCalibrationTx=false; screenCalibrationTimedOut=false; screenCalibrationInputInterrupted=false; screenCalibrationDeadlineUs=0; screenCalibrationTimerHeartbeatUs=nowUs;
   screenCalibrationStorageFault=false; screenCalibrationTimerReady=true; screenCalibrationGeneration=0; screenCalibrationRecoveryAvailable=false; screenCalibrationRetryAvailable=false;
   screenCalibration=ScreenCalibration(); ampState=AMP_READY; relayHv=true; relayPttAvailable=false;
-  server.action="start"; server.noRf="1"; sendErrors=0; sendStates=0; prefs=MockPreferences();
+  command.action="start"; command.noRf="1"; sendErrors=0; sendStates=0; prefs=MockPreferences();
   measurements=MockMeasurements(); measurements.a={12,mockMillis,true}; measurements.s={31,mockMillis,true};
   measurementCalibration=MeasurementCalibration(); measurementCalibration.screenOffset=0.4f;
 }
@@ -245,7 +245,7 @@ static void testStartAndThreePlusOneSecondWindow() {
 }
 static void testDuplicateStartAndCancel() {
   resetState(); startCalibration(); handleScreenCalibration(); assert(sendErrors==1 && measurements.tempCalls==1);
-  mockMillis=1200; server.action="cancel"; handleScreenCalibration();
+  mockMillis=1200; command.action="cancel"; handleScreenCalibration();
   assert(!screenCalibrationRunning() && !screenCalibrationTx && pttOff());
   assert(measurements.commitCalls==0 && measurements.rollbackCalls==1);
   uint32_t pending=9; assert(prefs.getBytes("screen_pending",&pending,sizeof(pending))==sizeof(pending) && pending==0);
@@ -268,11 +268,11 @@ static void testNvsFailureBlocksAndSurvivesRestart() {
   prefs.failWrite=false; loadMeasurementCalibration();
   assert(screenCalibrationStorageFault && measurementCalibration.idleValid==0);
 }
-static void injectExternalIsr() { externalProtectionISR(nullptr); }
+static void injectCriticalIsr() { criticalProtectionISR(nullptr); }
 static void testProtectionIsrDuringNvsWriteFailsClosed() {
   resetState(); startCalibration();
   mockMillis=4000; addConversion(4000,31.0f); addConversion(4010,31.2f); addConversion(4020,31.2f); addConversion(4030,31.2f);
-  prefs.onMeasureWrite=injectExternalIsr;
+  prefs.onMeasureWrite=injectCriticalIsr;
   mockMillis=5000; measurements.a.sampledAt=5000; measurements.s.sampledAt=5000; updateScreenCalibration();
   assert(protectionGeneration!=screenCalibrationGeneration);
   assert(screenCalibrationStorageFault && !screenCalibrationTx && pttOff());
@@ -288,13 +288,13 @@ static void testFirstCalibrationPendingRetryStaysBlockedUntilSuccess() {
   assert(prefs.putBytes("screen_pending",&marker,sizeof(marker))==sizeof(marker));
   loadMeasurementCalibration();
   assert(screenCalibrationStorageFault && screenCalibrationRetryAvailable);
-  server.action="start"; server.noRf="1";
+  command.action="start"; command.noRf="1";
   startCalibration();
-  server.action="cancel"; handleScreenCalibration();
+  command.action="cancel"; handleScreenCalibration();
   assert(screenCalibrationStorageFault && screenCalibrationRetryAvailable);
   assert(measurements.rollbackCalls==1 && pttOff());
   marker=0; assert(prefs.getBytes("screen_pending",&marker,sizeof(marker))==sizeof(marker) && marker==1);
-  server.action="start"; startCalibration();
+  command.action="start"; startCalibration();
   addConversion(4000,31.0f); addConversion(4010,31.0f);
   addConversion(4020,32.0f); addConversion(4030,32.0f);
   mockMillis=5000; measurements.a.sampledAt=5000; measurements.s.sampledAt=5000; updateScreenCalibration();

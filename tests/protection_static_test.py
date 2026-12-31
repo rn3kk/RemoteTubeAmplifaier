@@ -24,14 +24,13 @@ def body_for(text, name):
     return text[opening + 1:end - 1] if depth == 0 else None
 
 def tests():
-    text = SOURCE.read_text(encoding="utf-8")
+    text = SOURCE.read_text(encoding="utf-8") + SOURCE.with_name("StateSnapshot.inc").read_text()
     checks = []
-    # The 50 ms debouncer may remain for display state, but it cannot own the
-    # immediate safety path. Require GPIO43 ISR registration instead.
-    immediate = ("externalProtectionISR" in text and
-                 re.search(r"gpio_isr_handler_add\s*\(\s*\(gpio_num_t\)\s*INPUT_PROTECTION_PIN\s*,\s*externalProtectionISR", text))
-    checks.append((bool(immediate), "IO43 is registered on immediate GPIO interrupt path"))
-
+    immediate = re.search(r"gpio_isr_handler_add\s*\(\s*\(gpio_num_t\)\s*INA_CRITICAL_PIN\s*,\s*criticalProtectionISR", text)
+    checks.append((bool(immediate), "IO16 registered for immediate protection"))
+    checks.append((not re.search(r"INPUT_PROTECTION_PIN|externalProtectionISR|protectionInput|GPIO_NUM_43|(?:PIN\s*=\s*|pinMode\()43\b", text),
+                   "GPIO43 has no assignment or external protection handler"))
+    checks.append((r'\"protect\":false' in text, "API 18 keeps inactive legacy input"))
     isr_names = re.findall(
         r"(?m)^\s*void\s+IRAM_ATTR\s+(\w*(?:ISR|Isr|Interrupt|interrupt)\w*)\s*\([^;]*?\)\s*\{",
         text)
@@ -44,25 +43,24 @@ def tests():
         body = body_for(text, name) or ""
         checks.append((not forbidden.search(body),
                        f"ISR {name} has no I2C, logging, flash, allocation, or blocking calls"))
-        if name not in ("criticalProtectionISR", "externalProtectionISR"):
+        if name != "criticalProtectionISR":
             continue
         ptt = re.search(r"GPIO\.out_w1ts\s*=\s*BIT\s*\(\s*RELAY_PTT_AVAILABLE_PIN\s*\)", body)
         hv = re.search(r"GPIO\.out1_w1ts\.val\s*=\s*BIT\s*\(\s*RELAY_3000V_TO_TUBE_PIN\s*-\s*32\s*\)", body)
         checks.append((bool(ptt and hv and ptt.start() < hv.start()),
                        f"ISR {name} writes GPIO15 PTT OFF then GPIO42 HV OFF"))
 
-    # The setup helper must sample both raw levels and keep outputs inhibited
+    # The setup helper must sample the CRITICAL level and keep outputs inhibited
     # before measurements, logs, preferences, or networking begin.
     init_body = body_for(text, "initializeCriticalProtectionInterrupts") or ""
     boot_samples = all(re.search(pattern, init_body) for pattern in (
         r"GPIO\.in\s*&\s*BIT\s*\(\s*INA_CRITICAL_PIN\s*\)",
-        r"GPIO\.in1\.val\s*&\s*BIT\s*\(\s*INPUT_PROTECTION_PIN\s*-\s*32\s*\)",
         r"protectionLatched\s*=\s*true"))
     setup_body = body_for(text, "setup") or ""
     init_call = setup_body.find("initializeCriticalProtectionInterrupts")
     first_slow = re.search(r"measurements\.begin|appLogBegin|setupNetwork|server\.begin", setup_body)
     checks.append((boot_samples and init_call >= 0 and first_slow and init_call < first_slow.start(),
-                   "startup samples IO16/IO43 and holds OFF before I2C/logging/network startup"))
+                   "startup samples IO16 and holds OFF before I2C/logging/network startup"))
 
     cause_storage = ("criticalCauses" in text and "criticalUnknown" in text and
                      bool(re.search(r"criticalCauses\s*\|=", text)) and

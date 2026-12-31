@@ -59,15 +59,15 @@ prefix = r"""
 #include <vector>
 using std::string;
 const int LOW=0, HIGH=1;
-const uint8_t PROTECTION_CAUSE_CRITICAL_GPIO=1, PROTECTION_CAUSE_EXTERNAL_GPIO=2;
-const uint16_t PROTECTION_CAUSE_GPIO16=1u<<14, PROTECTION_CAUSE_GPIO43=1u<<15;
+const uint8_t PROTECTION_CAUSE_CRITICAL_GPIO=1;
+const uint16_t PROTECTION_CAUSE_GPIO16=1u<<14;
 volatile uint8_t protectionIsrReasons=0, pendingProtectionIsrReasons=0;
 bool criticalUnknown=false; uint16_t criticalCauses=0;
 const int TUNE_POS_MAX=2162, RELAY_PTT_AVAILABLE_PIN=15, RELAY_3000V_TO_TUBE_PIN=42;
 const int RELAY_220V_TO_ANOD_PIN=41, RELAY_LF_BOOST_PIN=40, RELAY_POWER_PIN=39;
 const int RELAY_SOFTSTART_PIN=38, SWITCH_QUEUE_CAPACITY=16, PTT_RELEASE_MS=30;
 const uint32_t COOLDOWN_MS=240000;
-const int INA_CRITICAL_PIN=16, INPUT_PROTECTION_PIN=43, PTT_MONITOR_PIN=17;
+const int INA_CRITICAL_PIN=16, PTT_MONITOR_PIN=17;
 const uint32_t POWER_HISTORY_ON=1u, POWER_HISTORY_COOLING=2u;
 #define BIT(pin) (uint32_t(1u) << (pin))
 struct MockGpio { uint32_t in=0xffffffffu; } GPIO;
@@ -153,7 +153,7 @@ void setPin(int pin,int level) { pinLevel[pin]=level; if(pin==PTT_MONITOR_PIN) {
 """
 tests = r"""
 static void resetHarness() {
-  mockNow=100; pinLevel[INA_CRITICAL_PIN]=HIGH; pinLevel[INPUT_PROTECTION_PIN]=HIGH;
+  mockNow=100; pinLevel[INA_CRITICAL_PIN]=HIGH;
   protectionLatched=false; protectionIsrReasons=0; pendingProtectionIsrReasons=0; criticalUnknown=false; criticalCauses=0; ampStartPending=false; relayPttAvailable=true; relayHv=true; relayAnodePsu=true;
   ampState=AMP_READY; ampStateSince=0; relayPower=true; relaySoftstart=true; lfBoost=true;
   capRetune.moving=false; capRetune.failed=false; varioRetune.moving=false; varioRetune.failed=false;
@@ -169,7 +169,7 @@ static void resetHarness() {
   setPin(PTT_MONITOR_PIN,HIGH);
 }
 static void tripProtection() {
-  pinLevel[INPUT_PROTECTION_PIN]=0;
+  pinLevel[INA_CRITICAL_PIN]=LOW;
   updateCriticalProtection();
 }
 static void testProtectionDoesNotStopCapAndVarioMotion() {

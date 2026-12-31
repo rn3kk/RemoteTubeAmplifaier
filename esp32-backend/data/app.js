@@ -423,7 +423,7 @@ function showAmp(s) {
   chip('c-anode', s.anode ? 'on' : '', 'Анодное 3000 В: ' + (s.anode ? 'вкл' : 'выкл'));
   chip('c-lf', s.lf ? 'on' : '', 'Подстёжка НЧ: ' + (s.lf ? 'вкл' : 'выкл'));
   showPtt(s);
-  chip('c-prot', s.protectLatched || s.protect ? 'bad' : 'on', 'Защита: ' + (s.protectLatched ? 'сработала' : s.protect ? 'сигнал' : 'норма'));
+  chip('c-prot', s.protectLatched ? 'bad' : 'on', 'Защита: ' + (s.protectLatched ? 'сработала' : 'норма'));
   chip('c-cap', servoChipClass(s.servoCap, s.capMoving, s.capFailed), 'КПЕ: ' + servoChipText(s.servoCap, s.capMoving, s.capFailed));
   let swText, swClass;
   if (s.swHomeSearch) {
@@ -537,7 +537,6 @@ function showMeasurements(m) {
   $("measurement-ina3221").textContent = "INA3221: " + (m ? SENSOR_STATUS[m.ina3221] || m.ina3221 : "нет данных");
   const causes = m ? m.criticalCauses : 0;
   const messages = [];
-  if (causes & 0x8000) messages.push("штатная защита усилителя (GPIO43)");
   if (causes & 0x4000) messages.push("CRITICAL INA3221 (GPIO16)");
   if (causes & 0x200) messages.push("анод");
   if (causes & 0x100) messages.push("вторая сетка");
