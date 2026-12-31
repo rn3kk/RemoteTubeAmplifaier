@@ -38,6 +38,11 @@ async function main(){
   const html = fs.readFileSync('esp32-backend/data/index.html', 'utf8');
   assert.match(html, /id="page-tab-help" data-tab="help"/);
   assert.match(html, /id="tab-help" data-panel="help" hidden/);
+  const diagram = /<svg [^>]*class="amp-map"[\s\S]*?<\/svg>/;
+  const docs = fs.readFileSync('docs/scheme.html', 'utf8');
+  assert.match(html, diagram);
+  assert.match(docs, diagram);
+  assert.equal(html.match(diagram)[0], docs.match(diagram)[0], 'Both wiring diagrams must match');
   const beforeHelp = requests.length;
   context.selectPageTab('help');
   assert.equal(el('tab-help').hidden, false);

@@ -215,6 +215,118 @@
     <p>При первой калибровке временный предел суммарного тока составляет 110 мА. После калибровки контроллер вычитает ток покоя из показаний второй сетки. Порог защиты по скорректированному току составляет 70 мА.</p>
   </details>
   <details>
+    <summary>Схема подключения усилителя</summary>
+<figure class="amp-figure">
+  <input type="checkbox" id="map-zoom"><label for="map-zoom">Увеличить схему</label>
+  <div class="map-scroll" tabindex="0" aria-label="Схема с горизонтальной прокруткой">
+<svg xmlns="http://www.w3.org/2000/svg" class="amp-map" viewBox="0 0 1160 920" role="img" aria-label="Функциональная схема усилителя. Слева входы и датчики, в центре ESP32, справа реле и приводы. Внизу цепи PTT.">
+<title>Waveshare ESP32-S3-ETH · Управление усилителем</title>
+<rect width="1160" height="920" rx="16" fill="#0c1621"/>
+<g font-family="DejaVu Sans, sans-serif" font-size="16" fill="#edf5fa">
+<text x="28" y="40" fill="#edf5fa" font-size="25" font-weight="700">Управление усилителем</text>
+<text x="740" y="38" fill="#ffca78" font-size="15" font-weight="400">Функциональная схема  /  Монтаж не проверен</text>
+<text x="28" y="85" fill="#81caff" font-size="16" font-weight="700">01   СИГНАЛЫ И ДАТЧИКИ</text>
+<text x="432" y="85" fill="#63e2ca" font-size="16" font-weight="700">02   КОНТРОЛЛЕР</text>
+<text x="808" y="85" fill="#ffca78" font-size="16" font-weight="700">03   РЕЛЕ  /  АКТИВНЫЙ LOW</text>
+<rect x="410" y="104" width="336" height="532" rx="10" stroke="#63e2ca" fill="#102d32"/>
+<text x="432" y="140" fill="#63e2ca" font-size="19" font-weight="700">Waveshare ESP32-S3-ETH</text>
+<rect x="24" y="152" width="326" height="56" rx="10" stroke="#35495e" fill="#142333"/>
+<text x="40" y="176" fill="#81caff" font-size="16" font-weight="700">SunSDR2 DX · PTT</text>
+<text x="40" y="197" fill="#b3c4d6" font-size="14" font-weight="400">Открытый коллектор → PC817</text>
+<path d="M350 180H410m-9 -5 9 5-9 5" fill="none" stroke="#81caff" stroke-width="2.5"/>
+<text x="432" y="186" fill="#81caff" font-size="17" font-weight="700">GPIO17</text>
+<rect x="24" y="216" width="326" height="56" rx="10" stroke="#35495e" fill="#142333"/>
+<text x="40" y="240" fill="#ff9787" font-size="16" font-weight="700">Штатная защита УМ</text>
+<text x="40" y="261" fill="#b3c4d6" font-size="14" font-weight="400">Авария при LOW</text>
+<path d="M350 244H410m-9 -5 9 5-9 5" fill="none" stroke="#ff9787" stroke-width="2.5"/>
+<text x="432" y="250" fill="#ff9787" font-size="17" font-weight="700">GPIO43</text>
+<rect x="24" y="280" width="326" height="56" rx="10" stroke="#35495e" fill="#142333"/>
+<text x="40" y="304" fill="#ff9787" font-size="16" font-weight="700">INA3221 · CRITICAL</text>
+<text x="40" y="325" fill="#b3c4d6" font-size="14" font-weight="400">Авария при LOW</text>
+<path d="M350 308H410m-9 -5 9 5-9 5" fill="none" stroke="#ff9787" stroke-width="2.5"/>
+<text x="432" y="314" fill="#ff9787" font-size="17" font-weight="700">GPIO16</text>
+<rect x="24" y="344" width="326" height="56" rx="10" stroke="#35495e" fill="#142333"/>
+<text x="40" y="368" fill="#81caff" font-size="16" font-weight="700">Датчик положения БМЗ</text>
+<text x="40" y="389" fill="#b3c4d6" font-size="14" font-weight="400">Положение 1 при LOW</text>
+<path d="M350 372H410m-9 -5 9 5-9 5" fill="none" stroke="#81caff" stroke-width="2.5"/>
+<text x="432" y="378" fill="#81caff" font-size="17" font-weight="700">GPIO44</text>
+<text x="638" y="186" fill="#ffca78" font-size="17" font-weight="700">GPIO38</text>
+<path d="M746 180H806m-9 -5 9 5-9 5" fill="none" stroke="#ffca78" stroke-width="2.5"/>
+<rect x="806" y="157" width="330" height="46" rx="10" stroke="#35495e" fill="#142333"/>
+<text x="822" y="186" fill="#ffca78" font-size="16" font-weight="700">К1</text>
+<text x="871" y="186" fill="#edf5fa" font-size="16" font-weight="400">Сеть 220 В и обдув</text>
+<text x="638" y="250" fill="#ffca78" font-size="17" font-weight="700">GPIO39</text>
+<path d="M746 244H806m-9 -5 9 5-9 5" fill="none" stroke="#ffca78" stroke-width="2.5"/>
+<rect x="806" y="221" width="330" height="46" rx="10" stroke="#35495e" fill="#142333"/>
+<text x="822" y="250" fill="#ffca78" font-size="16" font-weight="700">К2</text>
+<text x="871" y="250" fill="#edf5fa" font-size="16" font-weight="400">Шунт плавного пуска</text>
+<text x="638" y="314" fill="#ffca78" font-size="17" font-weight="700">GPIO40</text>
+<path d="M746 308H806m-9 -5 9 5-9 5" fill="none" stroke="#ffca78" stroke-width="2.5"/>
+<rect x="806" y="285" width="330" height="46" rx="10" stroke="#35495e" fill="#142333"/>
+<text x="822" y="314" fill="#ffca78" font-size="16" font-weight="700">К3</text>
+<text x="871" y="314" fill="#edf5fa" font-size="16" font-weight="400">Анодный БП · 220 В *</text>
+<text x="638" y="378" fill="#ffca78" font-size="17" font-weight="700">GPIO41</text>
+<path d="M746 372H806m-9 -5 9 5-9 5" fill="none" stroke="#ffca78" stroke-width="2.5"/>
+<rect x="806" y="349" width="330" height="46" rx="10" stroke="#35495e" fill="#142333"/>
+<text x="822" y="378" fill="#ffca78" font-size="16" font-weight="700">К4</text>
+<text x="871" y="378" fill="#edf5fa" font-size="16" font-weight="400">Конденсаторы НЧ</text>
+<text x="638" y="442" fill="#ffca78" font-size="17" font-weight="700">GPIO42</text>
+<path d="M746 436H806m-9 -5 9 5-9 5" fill="none" stroke="#ffca78" stroke-width="2.5"/>
+<rect x="806" y="413" width="330" height="46" rx="10" stroke="#35495e" fill="#142333"/>
+<text x="822" y="442" fill="#ffca78" font-size="16" font-weight="700">К5</text>
+<text x="871" y="442" fill="#edf5fa" font-size="16" font-weight="400">Анодное на лампу</text>
+<text x="638" y="506" fill="#ffca78" font-size="17" font-weight="700">GPIO15</text>
+<path d="M746 500H806m-9 -5 9 5-9 5" fill="none" stroke="#ffca78" stroke-width="2.5"/>
+<rect x="806" y="477" width="330" height="46" rx="10" stroke="#35495e" fill="#142333"/>
+<text x="822" y="506" fill="#ffca78" font-size="16" font-weight="700">К6</text>
+<text x="871" y="506" fill="#edf5fa" font-size="16" font-weight="400">PTT усилителя · COM/NO</text>
+<text x="824" y="132" fill="#b3c4d6" font-size="14" font-weight="400">Модуль на 8 реле · К7 и К8 свободны</text>
+<rect x="24" y="416" width="326" height="121" rx="10" stroke="#35495e" fill="#142333"/>
+<text x="40" y="443" fill="#81caff" font-size="16" font-weight="700">I²C  /  Измерения</text>
+<text x="40" y="470" fill="#edf5fa" font-size="15" font-weight="700">INA3221 · 0x40</text>
+<text x="40" y="492" fill="#b3c4d6" font-size="15" font-weight="400">1 анод  ·  2 вторая сетка  ·  3 ВЧ</text>
+<text x="40" y="519" fill="#edf5fa" font-size="15" font-weight="400">INA226 · 0x41  /  сетка 1</text>
+<path d="M350 450H410m-9 -5 9 5-9 5 M359 445 l-9 5 9 5" fill="none" stroke="#81caff" stroke-width="2.5"/>
+<path d="M350 493H410m-9 -5 9 5-9 5" fill="none" stroke="#81caff" stroke-width="2.5"/>
+<text x="432" y="456" fill="#81caff" font-size="16" font-weight="700">GPIO1 · SDA</text>
+<text x="432" y="499" fill="#81caff" font-size="16" font-weight="700">GPIO2 · SCL</text>
+<rect x="24" y="553" width="326" height="83" rx="10" stroke="#35495e" fill="#142333"/>
+<text x="40" y="580" fill="#81caff" font-size="16" font-weight="700">Локальная сеть · RJ45</text>
+<text x="40" y="603" fill="#b3c4d6" font-size="15" font-weight="400">ExpertSDR на ПК · TCI</text>
+<text x="40" y="623" fill="#b3c4d6" font-size="15" font-weight="400">Веб-панель · HTTP</text>
+<path d="M350 594H410m-9 -5 9 5-9 5 M359 589 l-9 5 9 5" fill="none" stroke="#81caff" stroke-width="2.5"/>
+<text x="432" y="583" fill="#81caff" font-size="16" font-weight="700">W5500</text>
+<text x="432" y="610" fill="#b3c4d6" font-size="15" font-weight="400">SPI · GPIO9–14</text>
+<text x="596" y="583" fill="#63e2ca" font-size="16" font-weight="700">GPIO47 · TX</text>
+<text x="596" y="616" fill="#63e2ca" font-size="16" font-weight="700">GPIO48 · RX</text>
+<path d="M746 577H806m-9 -5 9 5-9 5" fill="none" stroke="#63e2ca" stroke-width="2.5"/>
+<path d="M806 610H746l9 -5m-9 5 9 5" fill="none" stroke="#63e2ca" stroke-width="2.5"/>
+<rect x="806" y="548" width="330" height="88" rx="10" stroke="#35495e" fill="#142333"/>
+<text x="821" y="573" fill="#63e2ca" font-size="16" font-weight="700">Адаптер STS3215 · 1 Мбит/с</text>
+<text x="821" y="599" fill="#b3c4d6" font-size="15" font-weight="400">ID 1  КПЕ    /    ID 2  Вариометр</text>
+<text x="821" y="621" fill="#b3c4d6" font-size="15" font-weight="400">ID 3  Переключатель БМЗ</text>
+<text x="28" y="680" fill="#edf5fa" font-size="17" font-weight="700">04   ЗАПРОС PTT И КОНТАКТЫ УСИЛИТЕЛЯ</text>
+<rect x="24" y="700" width="538" height="126" rx="10" stroke="#81caff" fill="#142333"/>
+<rect x="582" y="700" width="554" height="126" rx="10" stroke="#ffca78" fill="#142333"/>
+<text x="42" y="729" fill="#81caff" font-size="17" font-weight="700">Вход  /  трансивер</text>
+<text x="42" y="763" fill="#edf5fa" font-size="16" font-weight="400">+12 В → ограничитель тока → светодиод PC817</text>
+<text x="42" y="790" fill="#edf5fa" font-size="16" font-weight="400">→ открытый коллектор PTT трансивера</text>
+<text x="42" y="813" fill="#b3c4d6" font-size="15" font-weight="400">Выход PC817 → GPIO17 · запрос при LOW</text>
+<text x="602" y="729" fill="#ffca78" font-size="17" font-weight="700">Выход  /  усилитель</text>
+<text x="602" y="761" fill="#edf5fa" font-size="16" font-weight="400">GPIO15 → вход К6</text>
+<text x="602" y="800" fill="#edf5fa" font-size="16" font-weight="400">PTT УМ</text>
+<path d="M676 794H763M771 792l70 -21M854 794H920" stroke="#ffca78" stroke-width="3" fill="none"/><circle cx="767" cy="794" r="5" fill="#ffca78"/><circle cx="849" cy="794" r="5" fill="#ffca78"/>
+<text x="743" y="818" fill="#ffca78" font-size="14" font-weight="400">COM</text>
+<text x="838" y="818" fill="#ffca78" font-size="14" font-weight="400">NO</text>
+<text x="933" y="800" fill="#edf5fa" font-size="16" font-weight="400">Общий PTT УМ</text>
+<text x="28" y="864" fill="#ff9787" font-size="17" font-weight="700">При защите ESP32 снимает К5 и К6. Сеть и обдув сохраняются. Независимого разрыва PTT нет.</text>
+<text x="28" y="895" fill="#b3c4d6" font-size="15" font-weight="400">Проверить на стенде питание модулей, согласование уровней, номиналы и контакты. Силовые цепи показаны условно.</text>
+</g></svg>
+  </div>
+  <figcaption>* К3 по прошивке управляет питанием анодного БП. Наличие отдельного входа управления питанием нужно подтвердить. К5 управляет подачей анодного напряжения на лампу при уже включённом БП.</figcaption>
+</figure>
+  </details>
+  <details>
     <summary>GPIO и интерфейсы Waveshare ESP32-S3-ETH</summary>
     <p>Назначения приведены по прошивке. Монтаж, включая PC817 и контакты реле 6, требует проверки на плате. Все реле включаются низким уровнем (LOW).</p>
     <table class="help-table">

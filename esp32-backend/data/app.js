@@ -74,7 +74,7 @@ function setConnectionAvailable(available) {
   controllerAvailable = available;
   const controls = document.querySelectorAll('button, input, select');
   for (const control of controls) {
-    if (control.id === 'close-logs' || control.getAttribute('data-tab') !== null) continue;
+    if (control.id === 'map-zoom' || control.id === 'close-logs' || control.getAttribute('data-tab') !== null) continue;
     control.disabled = !available;
   }
   if (available && powerCalibrationSaving) $('power-calibration-save').disabled = true;

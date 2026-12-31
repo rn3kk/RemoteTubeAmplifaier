@@ -318,3 +318,11 @@ input[type=range], label.mode input { accent-color: var(--ui-accent); }
   .help-panel { padding: 10px; overflow-wrap: anywhere; }
   .help-table { font-size: 13px; }
 }
+
+.amp-figure { margin: 0; min-width: 0; }
+.amp-figure label { display: inline-flex; align-items: center; gap: 8px; padding: 8px 0; cursor: pointer; }
+.amp-figure input { width: 18px; height: 18px; margin-right: 8px; vertical-align: middle; }
+.map-scroll { overflow: auto; max-height: 68vh; }
+.amp-map { display: block; width: 100%; min-width: 920px; height: auto; }
+.amp-figure input:checked ~ .map-scroll .amp-map { min-width: 1600px; }
+.amp-figure figcaption { margin: 10px 0 16px; font-size: 14px; }
